@@ -5660,9 +5660,35 @@ async function markPasswordResetDone(reqId, identifier) {
   toast('Permintaan reset password ditandai selesai.');
 }
 
-function openPasswordResetDirect(identifier, reqId) {
+async function openPasswordResetDirect(identifier, reqId) {
   const cleanIdent = String(identifier || '').trim();
   const key = cleanIdent.toLowerCase();
+
+  // Pastikan daftar user & profiles terbaru sudah ditarik dari Supabase
+  if (sb && !usingDemo && (!db.localUsers || db.localUsers.length <= 1)) {
+    try {
+      const { data: profList } = await sb.from('profiles').select('*');
+      if (Array.isArray(profList)) {
+        profList.forEach(p => {
+          const em = String(p.email || '').trim().toLowerCase();
+          if (!db.localUsers.some(x => String(x.email || '').trim().toLowerCase() === em || x.id === p.id)) {
+            db.localUsers.push({
+              id: p.id,
+              memberNo: p.member_no || 'USR',
+              fullName: mapLegacyMemberName(p.full_name || p.email || 'Pengguna'),
+              email: p.email || '',
+              password: '',
+              role: normalizeRole(p.role || 'Anggota'),
+              status: p.status || 'Aktif',
+              isRemote: true
+            });
+          }
+        });
+        saveLocal();
+      }
+    } catch (_) {}
+  }
+
   const matchedUser = (db.localUsers || []).find(x =>
     (x.email && x.email.trim().toLowerCase() === key) ||
     (x.memberNo && x.memberNo.trim().toLowerCase() === key) ||
@@ -5699,10 +5725,10 @@ function openPasswordResetDirect(identifier, reqId) {
       </div>
     </div>
     <div class="modal-actions" style="justify-content:space-between">
-      <button type="button" class="btn" onclick="closeModal();markPasswordResetDone('${String(reqId || '').replace(/'/g, "\'")}', '${defaultEmail.replace(/'/g, "\'")}')">✓ Tandai Selesai</button>
+      <button type="button" class="btn" onclick="closeModal();markPasswordResetDone('${String(reqId || '').replace(/'/g, "\\'")}', '${defaultEmail.replace(/'/g, "\\'")}')">✓ Tandai Selesai</button>
       <div style="display:flex;gap:8px">
         <button type="button" class="btn" onclick="closeModal()">Batal</button>
-        <button type="button" class="btn primary" id="btnSubmitDirectReset" onclick="submitDirectPasswordReset('${String(reqId || '').replace(/'/g, "\'")}')">Simpan &amp; Aktifkan Password</button>
+        <button type="button" class="btn primary" id="btnSubmitDirectReset" onclick="submitDirectPasswordReset('${String(reqId || '').replace(/'/g, "\\'")}')">Simpan &amp; Aktifkan Password</button>
       </div>
     </div>
   `);
@@ -5716,13 +5742,11 @@ async function submitDirectPasswordReset(reqId) {
   if (!targetEmail) return toast('Masukkan email akun yang akan diubah passwordnya.');
   if (newPass.length < 6) return toast('Password baru minimal 6 karakter.');
 
-  const matchedUser = (db.localUsers || []).find(x =>
+  let matchedUser = (db.localUsers || []).find(x =>
     (selectedUserId && x.id === selectedUserId) ||
     (x.email && x.email.trim().toLowerCase() === targetEmail) ||
     (x.memberNo && x.memberNo.trim().toLowerCase() === targetEmail)
   );
-
-  const resolvedEmail = matchedUser && matchedUser.email ? matchedUser.email.trim().toLowerCase() : targetEmail;
 
   const btn = document.getElementById('btnSubmitDirectReset');
   if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan ke Server...'; }
@@ -5730,10 +5754,41 @@ async function submitDirectPasswordReset(reqId) {
   try {
     if (!sb) initSupabaseClient();
 
+    // Cari user_id resmi di tabel profiles jika belum ada di memori lokal
+    let targetUuid = (matchedUser && isValidUuid(matchedUser.id)) ? matchedUser.id : (isValidUuid(selectedUserId) ? selectedUserId : '');
+    let resolvedEmail = matchedUser && matchedUser.email ? matchedUser.email.trim().toLowerCase() : targetEmail;
+
+    if (sb && !usingDemo && !targetUuid) {
+      try {
+        const { data: profRow } = await sb
+          .from('profiles')
+          .select('id, email, full_name, role, member_no')
+          .or(`email.ilike.${targetEmail},member_no.ilike.${targetEmail}`)
+          .maybeSingle();
+        if (profRow && profRow.id) {
+          targetUuid = profRow.id;
+          if (profRow.email) resolvedEmail = profRow.email.trim().toLowerCase();
+          if (!matchedUser) {
+            matchedUser = {
+              id: profRow.id,
+              memberNo: profRow.member_no || 'USR',
+              fullName: profRow.full_name || resolvedEmail,
+              email: resolvedEmail,
+              role: normalizeRole(profRow.role || 'Anggota'),
+              status: 'Aktif',
+              isRemote: true
+            };
+            db.localUsers.push(matchedUser);
+          }
+        }
+      } catch (_) {}
+    }
+
     if (sb && !usingDemo && resolvedEmail.includes('@')) {
       await callEdgeFunction('admin-user', {
         action: 'update',
-        ...(matchedUser ? { user_id: matchedUser.id, full_name: matchedUser.fullName, role: matchedUser.role } : {}),
+        ...(targetUuid ? { user_id: targetUuid } : {}),
+        ...(matchedUser ? { full_name: matchedUser.fullName, role: matchedUser.role } : {}),
         email: resolvedEmail,
         status: 'Aktif',
         password: newPass
