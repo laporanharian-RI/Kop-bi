@@ -1,0 +1,20 @@
+{
+  "name": "KOPERASI BUMI IMPACT — Integrated Cooperative Management",
+  "short_name": "KBI Koperasi",
+  "description": "Sistem manajemen administrasi dan operasional Koperasi Bumi Impact.",
+  "lang": "id-ID",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f4f2fc",
+  "theme_color": "#6d28d9",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
