@@ -1937,6 +1937,9 @@ function startCrossRoleRealtimeSync() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'loans' }, () => handleIncomingRealtimeUpdate())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'installment_payments' }, () => handleIncomingRealtimeUpdate())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_transactions' }, () => handleIncomingRealtimeUpdate())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shu_distributions' }, () => handleIncomingRealtimeUpdate())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'financial_reports' }, () => handleIncomingRealtimeUpdate())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cooperative_settings' }, () => handleIncomingRealtimeUpdate())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, () => handleIncomingRealtimeUpdate())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'notifikasi' }, () => handleIncomingRealtimeUpdate())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'device_tokens' }, () => handleIncomingRealtimeUpdate())
@@ -1958,7 +1961,7 @@ window.addEventListener('focus', () => {
 async function loadProfileAndData(forceRefresh = false) {
   if (!sb || usingDemo) return;
   try {
-    const [mRes, sRes, lRes, pRes, cRes, aRes, profRes, fpRes, notifRes] = await Promise.all([
+    const [mRes, sRes, lRes, pRes, cRes, aRes, profRes, fpRes, notifRes, shuRes, finRepRes, cfgRes] = await Promise.all([
       sb.from('members').select('*').order('created_at', { ascending: false }),
       sb.from('savings_transactions').select('*').order('created_at', { ascending: false }),
       sb.from('loans').select('*').order('created_at', { ascending: false }),
@@ -1967,7 +1970,10 @@ async function loadProfileAndData(forceRefresh = false) {
       sb.from('approvals').select('*').order('created_at', { ascending: false }),
       sb.from('profiles').select('*'),
       sb.from('password_reset_requests').select('*').order('created_at', { ascending: false }),
-      sb.from('notifications').select('*').order('created_at', { ascending: false })
+      sb.from('notifications').select('*').order('created_at', { ascending: false }),
+      sb.from('shu_distributions').select('*').order('created_at', { ascending: false }),
+      sb.from('financial_reports').select('*').order('updated_at', { ascending: false }),
+      sb.from('cooperative_settings').select('*').limit(1)
     ]);
 
     if (!mRes.error && Array.isArray(mRes.data)) {
@@ -2158,6 +2164,39 @@ async function loadProfileAndData(forceRefresh = false) {
         if (!seenNotifs.has(String(locN.id))) mergedNotifs.push(locN);
       });
       db.remoteNotifications = mergedNotifs;
+    }
+    if (shuRes && !shuRes.error && Array.isArray(shuRes.data)) {
+      db.shu = shuRes.data.map(r => ({
+        id: r.id,
+        year: String(r.fiscal_year || r.year || db.settings.year || '2026'),
+        memberId: r.member_id || '',
+        memberName: mapLegacyMemberName(r.member_name || 'Anggota'),
+        simpananTotal: Number(r.total_savings ?? r.simpanan_total) || 0,
+        pinjamanTotal: Number(r.total_loans ?? r.pinjaman_total) || 0,
+        jasaModal: Number(r.jasa_modal) || 0,
+        jasaUsaha: Number(r.jasa_usaha) || 0,
+        total: Number(r.total_shu ?? r.total) || 0,
+        status: r.status || 'Siap Dibagikan'
+      }));
+    }
+    if (cfgRes && !cfgRes.error && Array.isArray(cfgRes.data) && cfgRes.data.length) {
+      const cfgRow = cfgRes.data[0];
+      if (cfgRow.cooperative_name) db.settings.name = cfgRow.cooperative_name;
+      if (cfgRow.fiscal_year) db.settings.year = String(cfgRow.fiscal_year);
+      if (cfgRow.email) db.settings.email = cfgRow.email;
+      if (cfgRow.phone) db.settings.phone = cfgRow.phone;
+      if (cfgRow.address) db.settings.address = cfgRow.address;
+      if (cfgRow.ketua_name) db.settings.ketuaName = cfgRow.ketua_name;
+      if (cfgRow.bendahara_name) db.settings.bendaharaName = cfgRow.bendahara_name;
+      if (cfgRow.sekretaris_name) db.settings.sekretarisName = cfgRow.sekretaris_name;
+      if (cfgRow.aset_tetap != null) db.settings.asetTetap = Number(cfgRow.aset_tetap) || 0;
+      if (cfgRow.hutang_lancar != null) db.settings.hutangLancar = Number(cfgRow.hutang_lancar) || 0;
+      if (cfgRow.shu_jasa_modal_pct != null) db.shuConfig.jasaModalPct = Number(cfgRow.shu_jasa_modal_pct) || 40;
+      if (cfgRow.shu_jasa_usaha_pct != null) db.shuConfig.jasaUsahaPct = Number(cfgRow.shu_jasa_usaha_pct) || 35;
+      if (cfgRow.fiscal_year) db.shuConfig.year = String(cfgRow.fiscal_year);
+    }
+    if (finRepRes && !finRepRes.error && Array.isArray(finRepRes.data)) {
+      db.financialSnapshots = finRepRes.data;
     }
     await syncAdminUsersFromEdge();
     normalizeLoadedRecords();
@@ -4221,7 +4260,92 @@ function recalculateShuModal() {
   `);
 }
 
-function executeShuDistribution() {
+async function syncFinanceReportsToSupabase(silent = false) {
+  if (!sb || usingDemo) {
+    if (!silent) toast('Mode lokal aktif: laporan diperbarui dari data lokal.');
+    return false;
+  }
+  try {
+    await loadProfileAndData(false);
+    const m = getFinancialMetrics();
+    const year = String((db.settings && db.settings.year) || '2026');
+    const actor = (getActiveUser() && getActiveUser().fullName) || 'Pengurus';
+    const nowIso = new Date().toISOString();
+
+    const neracaPayload = {
+      id: 'neraca-' + year,
+      report_type: 'neraca',
+      fiscal_year: year,
+      kas_saldo: m.kasSaldo,
+      piutang_pinjaman: m.piutangPinjaman,
+      aset_tetap: m.asetTetap,
+      total_aktiva: m.totalAktiva,
+      simpanan_sukarela: m.totalSimpananSukarela,
+      hutang_lancar: Number(db.settings.hutangLancar) || 0,
+      simpanan_pokok: m.totalSimpananPokok,
+      simpanan_wajib: m.totalSimpananWajib,
+      modal_ekuitas: m.modalEkuitas,
+      shu_berjalan: Math.max(0, m.shuBersih),
+      total_pasiva: m.totalPasiva,
+      payload: m,
+      updated_by: actor,
+      updated_at: nowIso
+    };
+
+    const phuPayload = {
+      id: 'phu-' + year,
+      report_type: 'phu',
+      fiscal_year: year,
+      pendapatan_jasa: m.pendapatanJasa,
+      pendapatan_admin: m.pendapatanAdmin,
+      total_pendapatan: m.totalPendapatan,
+      beban_operasional: m.bebanOperasional,
+      shu_berjalan: m.shuBersih,
+      payload: m,
+      updated_by: actor,
+      updated_at: nowIso
+    };
+
+    const rekapPayload = {
+      id: 'rekap-' + year,
+      report_type: 'rekap_laporan',
+      fiscal_year: year,
+      total_aktiva: m.totalAktiva,
+      total_pasiva: m.totalPasiva,
+      total_pendapatan: m.totalPendapatan,
+      beban_operasional: m.bebanOperasional,
+      shu_berjalan: m.shuBersih,
+      payload: {
+        metrics: m,
+        counts: {
+          members: db.members.length,
+          savings: db.savings.length,
+          loans: db.loans.length,
+          payments: db.payments.length,
+          cash: db.cash.length,
+          shu: db.shu.length
+        }
+      },
+      updated_by: actor,
+      updated_at: nowIso
+    };
+
+    const { error } = await sb.from('financial_reports').upsert([neracaPayload, phuPayload, rekapPayload], { onConflict: 'id' });
+    if (error) {
+      if (!silent) toast('Gagal sinkron laporan ke Supabase: ' + error.message);
+      return false;
+    }
+    saveLocal();
+    render();
+    if (!silent) toast('Neraca, PHU & Laporan berhasil disinkronkan ke Supabase.');
+    return true;
+  } catch (err) {
+    if (!silent) toast('Kendala koneksi Supabase saat sinkron laporan.');
+    return false;
+  }
+}
+
+async function executeShuDistribution() {
   const year = document.getElementById('shuYear').value.trim() || '2026';
   const pool = Number(document.getElementById('shuPool').value) || 0;
   const modalPct = Number(document.getElementById('shuModalPct').value) || 40;
@@ -4234,17 +4358,18 @@ function executeShuDistribution() {
   const poolModal = pool * (modalPct / 100);
   const poolUsaha = pool * (usahaPct / 100);
   const activeMembers = db.members.filter(m => m.status === 'Aktif');
-  const totalAllSimp = activeMembers.reduce((acc, mem) => acc + db.savings.filter(s => normKey(s.memberName) === normKey(mem.name)).reduce((a, b) => a + (Number(b.amount) || 0), 0), 0) || 1;
+  const totalAllSimp = activeMembers.reduce((acc, mem) => acc + db.savings.filter(s => normKey(s.memberName) === normKey(mem.name) && s.docProofType !== 'Bukti penarikan simpanan').reduce((a, b) => a + (Number(b.amount) || 0), 0), 0) || 1;
   const totalAllLoan = activeMembers.reduce((acc, mem) => acc + db.loans.filter(l => normKey(l.memberName) === normKey(mem.name) && l.status === 'Disetujui').reduce((a, b) => a + (Number(b.amount) || 0), 0), 0) || 1;
 
   const newRows = activeMembers.map((mem, idx) => {
-    const simp = db.savings.filter(s => normKey(s.memberName) === normKey(mem.name)).reduce((a, b) => a + (Number(b.amount) || 0), 0);
+    const simp = db.savings.filter(s => normKey(s.memberName) === normKey(mem.name) && s.docProofType !== 'Bukti penarikan simpanan').reduce((a, b) => a + (Number(b.amount) || 0), 0);
     const loan = db.loans.filter(l => normKey(l.memberName) === normKey(mem.name) && l.status === 'Disetujui').reduce((a, b) => a + (Number(b.amount) || 0), 0);
     const jm = Math.round(poolModal * (simp / totalAllSimp));
     const ju = Math.round(poolUsaha * (loan / totalAllLoan));
     return {
-      id: 'shu-' + Date.now() + '-' + idx,
+      id: generateUuid(),
       year,
+      memberId: mem.id || '',
       memberName: mem.name,
       simpananTotal: simp,
       pinjamanTotal: loan,
@@ -4257,11 +4382,46 @@ function executeShuDistribution() {
 
   db.shu = [...newRows, ...db.shu.filter(x => x.year !== year)];
   saveLocal();
+
+  let sbSynced = false;
+  if (sb && !usingDemo) {
+    try {
+      await sb.from('shu_distributions').delete().eq('fiscal_year', year);
+      if (newRows.length) {
+        const rowsToInsert = newRows.map(r => ({
+          id: r.id,
+          fiscal_year: r.year,
+          member_id: isValidUuid(r.memberId) ? r.memberId : null,
+          member_name: r.memberName,
+          total_savings: r.simpananTotal,
+          total_loans: r.pinjamanTotal,
+          jasa_modal: r.jasaModal,
+          jasa_usaha: r.jasaUsaha,
+          total_shu: r.total,
+          status: r.status
+        }));
+        const { error: insErr } = await sb.from('shu_distributions').insert(rowsToInsert);
+        if (!insErr) sbSynced = true;
+      } else {
+        sbSynced = true;
+      }
+      await sb.from('cooperative_settings').upsert({
+        id: 'default',
+        cooperative_name: db.settings.name,
+        fiscal_year: year,
+        shu_jasa_modal_pct: modalPct,
+        shu_jasa_usaha_pct: usahaPct,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+      await syncFinanceReportsToSupabase(true);
+    } catch (_) {}
+  }
+
   triggerAutoSheetSync();
   writeAudit('Distribusi SHU', `Tahun buku ${year} • Total SHU ${money(pool)}`);
   closeModal();
   render();
-  toast('Perhitungan SHU anggota berhasil diperbarui.');
+  toast(sbSynced ? 'Perhitungan SHU tersimpan & tersinkron ke Supabase.' : 'Perhitungan SHU diperbarui (lokal).');
 }
 
 function neraca() {
@@ -4270,6 +4430,7 @@ function neraca() {
     <div class="section-head">
       <div><h2>${t('navNeraca')}</h2><p>Posisi Aktiva (Aset) dan Pasiva (Kewajiban &amp; Ekuitas) per ${today()}</p></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" onclick="syncFinanceReportsToSupabase(false)">↻ Sinkron Supabase</button>
         <button class="btn" onclick="exportBalanceSheetCSV()">⬇ Unduh CSV</button>
         <button class="btn primary" onclick="previewDocKey='neraca';go('reports')">🖨 Cetak PDF Neraca</button>
       </div>
@@ -4306,6 +4467,7 @@ function phu() {
     <div class="section-head">
       <div><h2>${t('navPhu')}</h2><p>Perhitungan Hasil Usaha (Laba/Rugi Operasional Koperasi) Tahun Buku ${db.settings.year}</p></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" onclick="syncFinanceReportsToSupabase(false)">↻ Sinkron Supabase</button>
         <button class="btn" onclick="exportPhuCSV()">⬇ Unduh CSV</button>
         <button class="btn primary" onclick="previewDocKey='phu';go('reports')">🖨 Cetak PDF PHU</button>
       </div>
@@ -4624,6 +4786,9 @@ function reports() {
   return `
     <div class="section-head">
       <div><h2>${t('navReports')}</h2><p>Unduh laporan dalam format spreadsheet CSV atau cetak dokumen PDF resmi dengan kop dan tanda tangan pengurus</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn" onclick="syncFinanceReportsToSupabase(false)">↻ Sinkron Semua Laporan ke Supabase</button>
+      </div>
     </div>
 
     <div class="rep-shell">
@@ -5603,7 +5768,7 @@ async function executeClearSelectedData() {
   toast('Data terpilih berhasil dibersihkan secara menyeluruh.');
 }
 
-function saveSettingsForm() {
+async function saveSettingsForm() {
   db.settings.name = document.getElementById('setName').value.trim() || db.settings.name;
   db.settings.year = document.getElementById('setYear').value.trim() || db.settings.year;
   db.settings.email = document.getElementById('setEmail').value.trim() || db.settings.email;
@@ -5614,10 +5779,31 @@ function saveSettingsForm() {
   db.settings.asetTetap = Number(document.getElementById('setAsetTetap').value) || 0;
   db.settings.address = document.getElementById('setAddr').value.trim() || db.settings.address;
   saveLocal();
+  if (sb && !usingDemo) {
+    try {
+      await sb.from('cooperative_settings').upsert({
+        id: 'default',
+        cooperative_name: db.settings.name,
+        fiscal_year: db.settings.year,
+        email: db.settings.email,
+        phone: db.settings.phone,
+        address: db.settings.address,
+        ketua_name: db.settings.ketuaName,
+        bendahara_name: db.settings.bendaharaName,
+        sekretaris_name: db.settings.sekretarisName,
+        aset_tetap: db.settings.asetTetap,
+        hutang_lancar: Number(db.settings.hutangLancar) || 0,
+        shu_jasa_modal_pct: Number(db.shuConfig.jasaModalPct) || 40,
+        shu_jasa_usaha_pct: Number(db.shuConfig.jasaUsahaPct) || 35,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'id' });
+      await syncFinanceReportsToSupabase(true);
+    } catch (_) {}
+  }
   triggerAutoSheetSync();
   writeAudit('Simpan Pengaturan', db.settings.name);
   render();
-  toast('Pengaturan identitas & struktur pengurus berhasil disimpan.');
+  toast('Pengaturan identitas & neraca berhasil disimpan & disinkronkan.');
 }
 
 function render() {
