@@ -3420,11 +3420,18 @@ async function saveSaving() {
   const noteVal = document.getElementById('sNote').value.trim() || '-';
   const typeVal = document.getElementById('sType').value;
 
-  window._selectedSavingMemberId = mem.id;
+  const matchedDbMember = (db.members || []).find(
+    m => normKey(m.id) === normKey(mem.id) || normKey(m.name) === normKey(mem.name)
+  );
+  const validMemberUuid = (matchedDbMember && isValidUuid(matchedDbMember.id))
+    ? matchedDbMember.id
+    : (isValidUuid(mem.id) ? mem.id : null);
+
+  window._selectedSavingMemberId = matchedDbMember ? matchedDbMember.id : mem.id;
 
   const obj = {
     id: generateUuid(),
-    memberId: mem.id,
+    memberId: validMemberUuid || mem.id,
     memberName: mem.name,
     type: typeVal,
     docProofType,
@@ -3434,6 +3441,53 @@ async function saveSaving() {
     photos,
     status: 'Terverifikasi'
   };
+
+  const kindShort = obj.type.replace('Simpanan ', '');
+  const txDir = obj.docProofType === 'Bukti penarikan simpanan' ? 'Penarikan' : 'Setoran';
+
+  if (sb && !usingDemo) {
+    const payloadFull = {
+      id: obj.id,
+      member_id: validMemberUuid,
+      member_name: obj.memberName,
+      transaction_type: txDir,
+      kind: kindShort,
+      savings_type: kindShort,
+      type: txDir,
+      doc_proof_type: obj.docProofType,
+      amount: obj.amount,
+      transaction_date: obj.date,
+      date: obj.date,
+      description: obj.note,
+      note: obj.note,
+      photos: obj.photos,
+      status: obj.status
+    };
+
+    let { error: savErr } = await sb.from('savings_transactions').insert(payloadFull);
+
+    if (savErr && /column .* does not exist|Could not find the/i.test(savErr.message || '')) {
+      const retry = await sb.from('savings_transactions').insert({
+        id: obj.id,
+        member_id: validMemberUuid,
+        member_name: obj.memberName,
+        savings_type: kindShort,
+        type: txDir,
+        amount: obj.amount,
+        transaction_date: obj.date,
+        description: obj.note,
+        status: obj.status
+      });
+      savErr = retry.error;
+    }
+
+    if (savErr) {
+      console.error('Gagal menyimpan ke savings_transactions:', savErr);
+      toast('Gagal simpan simpanan ke Supabase: ' + savErr.message);
+      return;
+    }
+  }
+
   db.savings.unshift(obj);
 
   if (amount > 0 && docProofType !== 'Rekonsiliasi saldo simpanan') {
@@ -3450,7 +3504,20 @@ async function saveSaving() {
     };
     db.cash.unshift(cashEntry);
     if (sb && !usingDemo) {
-      try { await sb.from('cash_transactions').insert({ id: cashEntry.id, transaction_date: cashEntry.date, date: cashEntry.date, direction: cashEntry.type, transaction_type: cashEntry.type, type: cashEntry.type, category: cashEntry.category, doc_proof_type: cashEntry.docProofType, description: cashEntry.desc, amount: cashEntry.amount, photos: cashEntry.photos }); } catch (_) {}
+      const { error: cashErr } = await sb.from('cash_transactions').insert({
+        id: cashEntry.id,
+        transaction_date: cashEntry.date,
+        date: cashEntry.date,
+        direction: cashEntry.type,
+        transaction_type: cashEntry.type,
+        type: cashEntry.type,
+        category: cashEntry.category,
+        doc_proof_type: cashEntry.docProofType,
+        description: cashEntry.desc,
+        amount: cashEntry.amount,
+        photos: cashEntry.photos
+      });
+      if (cashErr) console.warn('Gagal insert cash_transactions:', cashErr.message);
     }
   }
 
@@ -3465,17 +3532,12 @@ async function saveSaving() {
   });
 
   saveLocal();
-  if (sb && !usingDemo) {
-    const kindShort = obj.type.replace('Simpanan ', '');
-    const txDir = obj.docProofType === 'Bukti penarikan simpanan' ? 'Penarikan' : 'Setoran';
-    try { await sb.from('savings_transactions').insert({ id: obj.id, member_id: obj.memberId, member_name: obj.memberName, transaction_type: txDir, kind: kindShort, savings_type: kindShort, type: txDir, amount: obj.amount, transaction_date: obj.date, date: obj.date, description: obj.note, note: obj.note, status: obj.status }); } catch (_) {}
-  }
   pushRecordToEdgeSheets('INSERT', 'savings', obj);
   if (sb && !usingDemo && amount > 0) {
     await onSimpananCreated(sb, {
       id: obj.id,
       namaAnggota: mem.name,
-      userIdAnggota: resolveMemberUserId(mem.id, mem.name),
+      userIdAnggota: resolveMemberUserId(validMemberUuid || mem.id, mem.name),
       jenisSimpanan: `${docProofType} (${typeVal})`,
       nominal: amount
     });
@@ -3483,7 +3545,7 @@ async function saveSaving() {
   writeAudit('Setoran Simpanan', `${mem.name} - ${docProofType} (${money(amount)}, ${photos.length} foto)`);
   closeModal();
   render();
-  toast(`Simpanan & ${photos.length} bukti foto berhasil dicatat.`);
+  toast(`Simpanan & ${photos.length} bukti foto berhasil disimpan ke database!`);
 }
 
 function loans() {

@@ -538,11 +538,11 @@ td b{font-size:10.5px}
 <input type="file" id="restoreJsonFileInput" accept="application/json,.json" style="display:none" onchange="handleRestoreBackupFile(this)">
 <div class="toast" id="toast"></div>
 
-<script src="app.js?v=20261213-uuid-fix-1415"></script>
+<script src="app.js?v=20261213-savings-db-fix-1500"></script>
 <script>
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js?v=20261213-login-form-fix-1215", { updateViaCache: "none" }).then(reg => reg.update()).catch(() => {});
+    navigator.serviceWorker.register("./sw.js?v=20261213-savings-db-fix-1500", { updateViaCache: "none" }).then(reg => reg.update()).catch(() => {});
   });
 }
 </script>
