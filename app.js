@@ -703,17 +703,53 @@ function normalizeLoadedRecords() {
     photos: Array.isArray(d.photos) ? d.photos : []
   }));
 
-  db.localUsers = (db.localUsers || []).map((u, idx) => {
-    const mappedName = mapLegacyMemberName(u.fullName || u.full_name || u.name || u.email || 'Pengguna');
-    return {
-      ...u,
-      id: u.id || ('u-' + idx + '-' + Date.now()),
-      memberNo: u.memberNo || ('USR-' + String(idx + 1).padStart(2, '0')),
-      fullName: mappedName,
-      email: u.email || ('user' + (idx + 1) + '@koperasi.id'),
-      role: normalizeRole(u.role),
-      status: u.status || 'Aktif'
-    };
+  const deletedEmailSet = new Set((Array.isArray(db.deletedUsers) ? db.deletedUsers : []).map(d => String(d.email || '').trim().toLowerCase()).filter(Boolean));
+  const deletedIdSet = new Set((Array.isArray(db.deletedUsers) ? db.deletedUsers : []).map(d => String(d.id || '').trim()).filter(Boolean));
+
+  db.localUsers = (db.localUsers || [])
+    .filter(u => {
+      if (!u) return false;
+      const em = String(u.email || '').trim().toLowerCase();
+      const uid = String(u.id || '').trim();
+      if (u.status === 'Dihapus') return false;
+      if ((em && deletedEmailSet.has(em)) || (uid && deletedIdSet.has(uid))) return false;
+      return true;
+    })
+    .map((u, idx) => {
+      const mappedName = mapLegacyMemberName(u.fullName || u.full_name || u.name || u.email || 'Pengguna');
+      return {
+        ...u,
+        id: u.id || ('u-' + idx + '-' + Date.now()),
+        memberNo: u.memberNo || ('USR-' + String(idx + 1).padStart(2, '0')),
+        fullName: mappedName,
+        email: u.email || ('user' + (idx + 1) + '@koperasi.id'),
+        role: normalizeRole(u.role),
+        status: u.status || 'Aktif'
+      };
+    });
+
+  (db.members || []).forEach((m, idx) => {
+    if (normalizeRole(m.role) === 'Ketua' && m.status !== 'Nonaktif' && m.status !== 'Dihapus') {
+      const mNameNorm = normKey(m.name);
+      const existsUser = (db.localUsers || []).some(u =>
+        normKey(u.fullName) === mNameNorm ||
+        (m.no && m.no !== '-' && String(u.memberNo || '').trim().toLowerCase() === String(m.no).trim().toLowerCase()) ||
+        (normalizeRole(u.role) === 'Ketua' && normKey(u.fullName).includes('arif'))
+      );
+      if (!existsUser) {
+        const slugName = (m.name || 'ketua').toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'ketua';
+        db.localUsers.push({
+          id: m.id || ('ketua-' + (idx + 1)),
+          memberNo: (m.no && m.no !== '-') ? m.no : 'KTR-001',
+          fullName: mapLegacyMemberName(m.name || 'Arif Ketua'),
+          email: `${slugName}@koperasi.id`,
+          password: '',
+          role: 'Ketua',
+          status: m.status || 'Aktif',
+          isRemote: false
+        });
+      }
+    }
   });
 
   saveLocal();
@@ -2055,11 +2091,18 @@ async function loadProfileAndData(forceRefresh = false) {
         });
     }
     if (!profRes.error && Array.isArray(profRes.data) && profRes.data.length) {
-      const remoteEmails = new Set(profRes.data.map(p => String(p.email || '').trim().toLowerCase()));
-      const keptLocal = (db.localUsers || []).filter(u => !u.isRemote || remoteEmails.has(String(u.email || '').trim().toLowerCase()));
+      const deletedEm = new Set((Array.isArray(db.deletedUsers) ? db.deletedUsers : []).map(d => String(d.email || '').trim().toLowerCase()).filter(Boolean));
+      const keptLocal = (db.localUsers || []).filter(u => {
+        const em = String(u.email || '').trim().toLowerCase();
+        if (em && deletedEm.has(em)) return false;
+        if (u.status === 'Dihapus') return false;
+        return true;
+      });
       const merged = [...keptLocal];
       profRes.data.forEach(p => {
+        if (p.status === 'Dihapus') return;
         const em = String(p.email || '').trim().toLowerCase();
+        if (em && deletedEm.has(em)) return;
         const idx = merged.findIndex(x => String(x.email || '').trim().toLowerCase() === em || x.id === p.id);
         const mapped = {
           id: p.id,
@@ -2687,15 +2730,20 @@ function getSystemNotifications() {
 
   (db.remoteNotifications || []).forEach(rn => {
     const isPwdReset = isPasswordResetNotification(rn);
-    if (isPwdReset && String(rn.status || '').toLowerCase() === 'read') return;
+    const stLower = String(rn.status || '').toLowerCase();
+    if (isPwdReset && (stLower === 'read' || stLower === 'selesai' || stLower === 'resolved')) return;
     if (list.some(x => x.id === rn.id || (rn.refId && x.id === rn.refId))) return;
-    const matchRole = rn.targetRole === 'ALL' || rn.targetRole === role || ((role === "Super Admin" || role === "Admin") && (rn.targetRole === "Admin" || rn.targetRole === "Ketua" || rn.targetRole === "Super Admin"));
+    const matchRole = (isPwdReset && role === 'Super Admin') ||
+      rn.targetRole === 'ALL' ||
+      rn.targetRole === role ||
+      ((role === "Super Admin" || role === "Admin") && (rn.targetRole === "Admin" || rn.targetRole === "Ketua" || rn.targetRole === "Super Admin"));
     const matchUser = rn.recipientName && normKey(rn.recipientName) === normKey(u.fullName);
     if (matchRole || matchUser) {
-      const extractedIdent = extractIdentifierFromResetNotif(rn).replace(/'/g, "\'");
-      const safeRefId = String(rn.refId || rn.id || '').replace(/'/g, "\'");
+      const rawExtracted = extractIdentifierFromResetNotif(rn);
+      const extractedIdent = rawExtracted.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const safeRefId = String(rn.refId || rn.id || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
       const safeTitle = String(rn.title || (isPwdReset ? 'Permintaan Reset Sandi' : 'Notifikasi Sistem')).trim();
-      const safeMeta = String(rn.meta || (isPwdReset ? `Akun: ${extractedIdent || '-'} meminta ganti password baru.` : 'Pembaruan sistem koperasi.')).trim();
+      const safeMeta = String(rn.meta || (isPwdReset ? `Akun: ${rawExtracted || '-'} meminta ganti password baru.` : 'Pembaruan sistem koperasi.')).trim();
       list.push({
         id: rn.id,
         type: isPwdReset ? 'password_reset' : (rn.type || 'info'),
@@ -3180,11 +3228,13 @@ function dashboard() {
       <div class="panel-head"><div><h3>${t('roleDistTitle')}</h3><p>${t('roleDistSub')}</p></div></div>
       <div class="role-list">
         ${Object.keys(ROLE_META).map(r => {
-          const cnt = db.localUsers.filter(x => normalizeRole(x.role) === r).length;
+          const matchingUsers = db.localUsers.filter(x => normalizeRole(x.role) === r && x.status !== 'Dihapus');
+          const cnt = matchingUsers.length;
+          const namesHint = matchingUsers.length ? ` • ${matchingUsers.map(x => x.fullName).filter(Boolean).join(', ')}` : '';
           return `<div class="role-item">
             <div class="role-left">
               <div class="role-ico">${ROLE_META[r].icon}</div>
-              <div><b>${r}</b><small>${appLang === 'en' ? ROLE_META[r].descEn : ROLE_META[r].desc}</small></div>
+              <div><b>${r}</b><small>${escapeHtml((appLang === 'en' ? ROLE_META[r].descEn : ROLE_META[r].desc) + namesHint)}</small></div>
             </div>
             <div class="role-count">${cnt} ${appLang === 'en' ? 'account' : 'akun'}</div>
           </div>`;
@@ -5378,9 +5428,7 @@ function settings() {
                 <td><b>${escapeHtml(r.identifier)}</b></td>
                 <td><b>${escapeHtml(r.fullName)}</b> <span class="sub">(${escapeHtml(r.role || 'Pengurus/Anggota')})</span></td>
                 <td>${escapeHtml(r.note || '-')}</td>
-                <td>${targetUsr
-                  ? `<button type="button" class="btn primary" style="padding:6px 10px;font-size:11px" onclick="openAdminResetUserModal('${targetUsr.id}')">🔑 Buat Password Baru</button>`
-                  : `<span class="sub">Akun belum cocok — pilih manual di tabel pengguna di bawah</span>`}</td>
+                <td><button type="button" class="btn primary" style="padding:6px 10px;font-size:11px" onclick="${targetUsr ? `openAdminResetUserModal('${targetUsr.id}')` : `openPasswordResetDirect('${escapeHtml(r.identifier || '')}', '${escapeHtml(r.id || '')}')`}">🔑 Ganti Password Baru</button></td>
               </tr>`;
             }).join('')}
           </tbody>
