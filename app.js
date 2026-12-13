@@ -3704,11 +3704,72 @@ async function saveLoan() {
   toast(`Pengajuan pinjaman & ${photos.length} bukti foto dikirim ke semua perangkat Ketua.`);
 }
 
+function setInstallmentMemberFilter(val) {
+  window._installmentMemberFilter = val || 'ALL';
+  render();
+}
+
 function installments() {
   const u = getActiveUser();
   const isMember = u.role === 'Anggota';
   const canInputInstallment = isSuperAdmin() || hasPerm('financeTx', ['Kelola Penuh', 'Kelola', 'Setujui', 'Pribadi']) || isMember;
   const rows = isMember ? db.payments.filter(p => normKey(p.memberName) === normKey(u.fullName)) : db.payments;
+
+  // Data pinjaman disetujui untuk rekap angsuran anggota
+  const allApprovedLoans = (db.loans || []).filter(l => l.status === 'Disetujui');
+  const visibleLoans = isMember
+    ? allApprovedLoans.filter(l => normKey(l.memberName) === normKey(u.fullName))
+    : allApprovedLoans;
+
+  // Daftar unik nama anggota yang memiliki pinjaman disetujui atau riwayat pembayaran
+  const memberNameMap = new Map();
+  visibleLoans.forEach(l => {
+    const k = normKey(l.memberName);
+    if (k && !memberNameMap.has(k)) memberNameMap.set(k, l.memberName);
+  });
+  rows.forEach(p => {
+    const k = normKey(p.memberName);
+    if (k && !memberNameMap.has(k)) memberNameMap.set(k, p.memberName);
+  });
+  const memberOptions = Array.from(memberNameMap.entries()).map(([key, name]) => ({ key, name }));
+
+  const currentFilter = isMember
+    ? normKey(u.fullName)
+    : (window._installmentMemberFilter || 'ALL');
+
+  const filteredLoans = currentFilter === 'ALL'
+    ? visibleLoans
+    : visibleLoans.filter(l => normKey(l.memberName) === currentFilter);
+
+  const summaryRows = filteredLoans.map(l => {
+    const loanPayments = (db.payments || []).filter(p => p.loanId === l.id || p.loanCode === l.code);
+    const tenor = Math.max(1, Number(l.tenor) || 1);
+    const pokok = Number(l.amount) || 0;
+    const marginPct = Number(l.margin != null ? l.margin : 1.5);
+    const angsuranPerBulan = Math.round((pokok / tenor) + (pokok * (marginPct / 100)));
+    const totalKewajiban = angsuranPerBulan * tenor;
+
+    // Hitung pembayaran yang sudah masuk (nominal > 0)
+    const paidEntries = loanPayments.filter(p => (Number(p.amount) || 0) > 0);
+    const sudahDibayarNominal = paidEntries.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const sudahDibayarKali = paidEntries.length;
+
+    const hasPayoffProof = loanPayments.some(p => p.docProofType === 'Bukti pelunasan pinjaman');
+    const sisaNominal = hasPayoffProof ? 0 : Math.max(0, totalKewajiban - sudahDibayarNominal);
+    const sisaKali = hasPayoffProof ? 0 : Math.max(0, tenor - sudahDibayarKali);
+    const lunas = sisaNominal <= 0 || sisaKali <= 0 || hasPayoffProof;
+
+    return {
+      loan: l,
+      tenor,
+      angsuranPerBulan,
+      sudahDibayarNominal,
+      sudahDibayarKali,
+      sisaNominal,
+      sisaKali,
+      lunas
+    };
+  });
 
   return `
     <div class="section-head">
@@ -3740,6 +3801,48 @@ function installments() {
                 <td>${renderPhotoBadgeButton(`${proofLabel} - ${safeCode} Ke-${safeKe}`, p.photos)}</td>
               </tr>`;
             }).join('') : `<tr><td colspan="7" class="empty">${appLang === 'en' ? 'No installment payments recorded yet.' : 'Belum ada data pembayaran angsuran.'}</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:16px">
+      <div class="section-head" style="margin-bottom:12px">
+        <div>
+          <h3 style="margin:0;font-size:15px">${appLang === 'en' ? 'Member Installment Summary' : 'Rekap Angsuran Masuk per Anggota'}</h3>
+          <p style="margin:2px 0 0">${appLang === 'en' ? 'Monthly installment, paid amount, and remaining balance' : 'Rincian angsuran per bulan, angsuran yang sudah dibayar, dan sisa angsuran'}</p>
+        </div>
+        ${!isMember ? `
+        <div class="field" style="min-width:220px;margin:0">
+          <select id="installmentMemberDropdown" onchange="setInstallmentMemberFilter(this.value)">
+            <option value="ALL" ${currentFilter === 'ALL' ? 'selected' : ''}>${appLang === 'en' ? 'All Members' : '-- Semua Anggota --'}</option>
+            ${memberOptions.map(m => `<option value="${m.key}" ${currentFilter === m.key ? 'selected' : ''}>${m.name}</option>`).join('')}
+          </select>
+        </div>` : ''}
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>${t('lblLoanCode')}</th>
+              <th>${t('lblMemberName')}</th>
+              <th>${appLang === 'en' ? 'Monthly Installment' : 'Angsuran / Bulan'}</th>
+              <th>${appLang === 'en' ? 'Paid Installments' : 'Angsuran Sudah Dibayar'}</th>
+              <th>${appLang === 'en' ? 'Remaining Installments' : 'Sisa Angsuran'}</th>
+              <th>${t('lblStatus')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${summaryRows.length ? summaryRows.map(s => `
+              <tr>
+                <td><b>${s.loan.code || '-'}</b></td>
+                <td><b>${s.loan.memberName || '-'}</b><span class="sub">Tenor: ${s.tenor} ${appLang === 'en' ? 'Mos' : 'Bulan'}</span></td>
+                <td><b>${money(s.angsuranPerBulan)}</b><span class="sub">/ bulan</span></td>
+                <td><b>${money(s.sudahDibayarNominal)}</b><span class="sub">${s.sudahDibayarKali} dari ${s.tenor}x angsuran</span></td>
+                <td><b>${money(s.sisaNominal)}</b><span class="sub">${s.sisaKali}x angsuran tersisa</span></td>
+                <td><span class="status ${s.lunas ? '' : 'wait'}">${s.lunas ? (appLang === 'en' ? 'Paid Off' : 'Lunas') : (appLang === 'en' ? 'In Progress' : 'Berjalan')}</span></td>
+              </tr>
+            `).join('') : `<tr><td colspan="6" class="empty">${appLang === 'en' ? 'No active loan installment summary found.' : 'Belum ada data rekap angsuran pinjaman untuk anggota terpilih.'}</td></tr>`}
           </tbody>
         </table>
       </div>

@@ -1,5 +1,5 @@
-const CACHE_NAME = 'kbi-shell-v2';
-const APP_SHELL = ['./', './index.html', './manifest.json'];
+const CACHE_NAME = 'kbi-shell-v3';
+const APP_SHELL = ['./manifest.json'];
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {

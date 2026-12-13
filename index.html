@@ -477,29 +477,29 @@ td b{font-size:10.5px}
       <div><strong>KOPERASI BUMI IMPACT</strong><small id="brandSubTag">TATA KELOLA</small></div>
     </div>
     <div class="nav-label" data-group="workspace" id="navGroupMain">UTAMA</div>
-    <button class="nav active" data-page="dashboard"><span class="ico">⌂</span><span data-i18n="navDashboard">Dashboard</span></button>
-    <button class="nav" data-page="members"><span class="ico">♙</span><span data-i18n="navMembers">Manajemen Anggota</span></button>
-    <button class="nav" data-page="savings"><span class="ico">▤</span><span data-i18n="navSavings">Simpanan</span></button>
-    <button class="nav" data-page="loans"><span class="ico">⇄</span><span data-i18n="navLoans">Pinjaman</span></button>
-    <button class="nav" data-page="installments"><span class="ico">▣</span><span data-i18n="navInstallments">Pembayaran Angsuran</span></button>
+    <button type="button" class="nav active" data-page="dashboard"><span class="ico">⌂</span><span data-i18n="navDashboard">Dashboard</span></button>
+    <button type="button" class="nav" data-page="members"><span class="ico">♙</span><span data-i18n="navMembers">Manajemen Anggota</span></button>
+    <button type="button" class="nav" data-page="savings"><span class="ico">▤</span><span data-i18n="navSavings">Simpanan</span></button>
+    <button type="button" class="nav" data-page="loans"><span class="ico">⇄</span><span data-i18n="navLoans">Pinjaman</span></button>
+    <button type="button" class="nav" data-page="installments"><span class="ico">▣</span><span data-i18n="navInstallments">Pembayaran Angsuran</span></button>
     <div class="nav-label" data-group="finance" id="navGroupFinance">KEUANGAN</div>
-    <button class="nav" data-page="cash"><span class="ico">◫</span><span data-i18n="navCash">Kas &amp; Akuntansi</span></button>
-    <button class="nav" data-page="shu"><span class="ico">◈</span><span data-i18n="navShu">Manajemen SHU</span></button>
-    <button class="nav" data-page="neraca"><span class="ico">⚖</span><span data-i18n="navNeraca">Neraca Keuangan</span></button>
-    <button class="nav" data-page="phu"><span class="ico">◧</span><span data-i18n="navPhu">Laporan PHU</span></button>
-    <button class="nav" data-page="reports"><span class="ico">▥</span><span data-i18n="navReports">Laporan &amp; Ekspor</span></button>
+    <button type="button" class="nav" data-page="cash"><span class="ico">◫</span><span data-i18n="navCash">Kas &amp; Akuntansi</span></button>
+    <button type="button" class="nav" data-page="shu"><span class="ico">◈</span><span data-i18n="navShu">Manajemen SHU</span></button>
+    <button type="button" class="nav" data-page="neraca"><span class="ico">⚖</span><span data-i18n="navNeraca">Neraca Keuangan</span></button>
+    <button type="button" class="nav" data-page="phu"><span class="ico">◧</span><span data-i18n="navPhu">Laporan PHU</span></button>
+    <button type="button" class="nav" data-page="reports"><span class="ico">▥</span><span data-i18n="navReports">Laporan &amp; Ekspor</span></button>
     <div class="nav-label" data-group="ops" id="navGroupOps">OPERASIONAL</div>
-    <button class="nav" data-page="approvals"><span class="ico">✓</span><span data-i18n="navApprovals">Approval Center</span></button>
-    <button class="nav" data-page="documents"><span class="ico">🗎</span><span data-i18n="navDocuments">Surat &amp; Dokumen</span></button>
-    <button class="nav" data-page="settings"><span class="ico">⚙</span><span data-i18n="navSettings">Pengaturan</span></button>
-    <button class="nav" onclick="logoutUser()" style="color:#dc2626;margin-top:4px"><span class="ico">⎋</span><span data-i18n="navLogout">Keluar (Logout)</span></button>
+    <button type="button" class="nav" data-page="approvals"><span class="ico">✓</span><span data-i18n="navApprovals">Approval Center</span></button>
+    <button type="button" class="nav" data-page="documents"><span class="ico">🗎</span><span data-i18n="navDocuments">Surat &amp; Dokumen</span></button>
+    <button type="button" class="nav" data-page="settings"><span class="ico">⚙</span><span data-i18n="navSettings">Pengaturan</span></button>
+    <button type="button" class="nav" onclick="logoutUser()" style="color:#dc2626;margin-top:4px"><span class="ico">⎋</span><span data-i18n="navLogout">Keluar (Logout)</span></button>
     <div class="sidebar-foot" id="sidebarStatus">● Mode lokal</div>
   </aside>
 
   <main class="main">
     <header class="topbar">
       <div class="top-left">
-        <button class="menu-btn" onclick="toggleSidebar()" aria-label="Buka menu">☰</button>
+        <button type="button" class="menu-btn" onclick="toggleSidebar()" aria-label="Buka menu">☰</button>
         <div style="min-width:0">
           <div class="crumb">KOPERASI BUMI IMPACT</div>
           <h1 class="page-title" id="pageTitle">Dashboard</h1>
@@ -521,7 +521,7 @@ td b{font-size:10.5px}
           <div class="avatar" id="userAvatar">SA</div>
           <div><b id="userNameDisplay">Pengguna</b><small id="userRoleDisplay">Role</small></div>
         </div>
-        <button class="icon-btn" onclick="logoutUser()" title="Logout" style="color:#dc2626">⎋</button>
+        <button type="button" class="icon-btn" onclick="logoutUser()" title="Logout" style="color:#dc2626">⎋</button>
       </div>
     </header>
     <div class="demo-strip" id="connectionBanner" style="display:none"></div>
@@ -531,7 +531,7 @@ td b{font-size:10.5px}
 
 <div class="modal-backdrop" id="modalBackdrop" onclick="if(event.target===this)closeModal()">
   <div class="modal">
-    <div class="modal-head"><h3 id="modalTitle">Form</h3><button class="close" onclick="closeModal()">×</button></div>
+    <div class="modal-head"><h3 id="modalTitle">Form</h3><button type="button" class="close" onclick="closeModal()">×</button></div>
     <div id="modalBody"></div>
   </div>
 </div>
@@ -541,8 +541,18 @@ td b{font-size:10.5px}
 <script src="app.js?v=20261213-savings-db-fix-1500"></script>
 <script>
 if ("serviceWorker" in navigator) {
+  let swRefreshing = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!swRefreshing) {
+      swRefreshing = true;
+      window.location.reload();
+    }
+  });
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js?v=20261213-savings-db-fix-1500", { updateViaCache: "none" }).then(reg => reg.update()).catch(() => {});
+    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then(reg => {
+      if (reg.waiting) reg.waiting.postMessage("SKIP_WAITING");
+      reg.update().catch(() => {});
+    }).catch(() => {});
   });
 }
 </script>
