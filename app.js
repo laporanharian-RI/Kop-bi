@@ -2483,18 +2483,21 @@ async function submitForgotPassword() {
     }
 
     if (sb && !usingDemo) {
-      const { data: rpcData, error: rpcErr } = await sb.rpc('submit_password_reset_request', {
-        p_identifier: ident,
-        p_full_name: resolvedName,
-        p_role: resolvedRole,
-        p_note: note || '-'
-      });
+      try {
+        const { data: rpcData, error: rpcErr } = await sb.rpc('submit_password_reset_request', {
+          p_identifier: ident,
+          p_full_name: resolvedName,
+          p_role: resolvedRole,
+          p_note: note || '-'
+        });
+        if (!rpcErr && rpcData && rpcData.ok) {
+          savedToServer = true;
+          resolvedName = rpcData.name || resolvedName;
+          resolvedRole = rpcData.role || resolvedRole;
+        }
+      } catch (_) {}
 
-      if (!rpcErr && rpcData && rpcData.ok) {
-        savedToServer = true;
-        resolvedName = rpcData.name || resolvedName;
-        resolvedRole = rpcData.role || resolvedRole;
-      } else {
+      if (!savedToServer) {
         const { error: insErr } = await sb.from('password_reset_requests').insert({
           id: reqUuid,
           identifier: ident,
@@ -2510,7 +2513,7 @@ async function submitForgotPassword() {
       }
 
       try {
-        await sb.from('notifications').insert({
+        const { error: notifErr } = await sb.from('notifications').insert({
           id: generateUuid(),
           type: 'password_reset',
           title: `Permintaan Reset Sandi: ${resolvedName}`,
@@ -2522,7 +2525,7 @@ async function submitForgotPassword() {
           status: 'unread',
           created_at: new Date().toISOString()
         });
-        savedToServer = true;
+        if (!notifErr) savedToServer = true;
       } catch (_) {}
 
       try {
@@ -2581,8 +2584,8 @@ async function submitForgotPassword() {
 
     closeModal();
     toast(savedToServer
-      ? 'Permintaan reset password berhasil masuk ke Notifikasi Super Admin!'
-      : 'Permintaan disimpan lokal (mode offline).');
+      ? 'Permintaan reset password berhasil terkirim ke HP Super Admin!'
+      : 'Gagal terhubung ke server. Pastikan koneksi internet aktif & kebijakan RLS Supabase sudah terpasang.');
   } catch (err) {
     toast(err?.message || 'Gagal mengirim permintaan reset password.');
   } finally {
@@ -5715,53 +5718,56 @@ async function submitDirectPasswordReset(reqId) {
 
   const matchedUser = (db.localUsers || []).find(x =>
     (selectedUserId && x.id === selectedUserId) ||
-    (x.email && x.email.trim().toLowerCase() === targetEmail)
+    (x.email && x.email.trim().toLowerCase() === targetEmail) ||
+    (x.memberNo && x.memberNo.trim().toLowerCase() === targetEmail)
   );
 
+  const resolvedEmail = matchedUser && matchedUser.email ? matchedUser.email.trim().toLowerCase() : targetEmail;
+
   const btn = document.getElementById('btnSubmitDirectReset');
-  if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan Password...'; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan ke Server...'; }
 
   try {
+    if (!sb) initSupabaseClient();
+
+    if (sb && !usingDemo && resolvedEmail.includes('@')) {
+      await callEdgeFunction('admin-user', {
+        action: 'update',
+        ...(matchedUser ? { user_id: matchedUser.id, full_name: matchedUser.fullName, role: matchedUser.role } : {}),
+        email: resolvedEmail,
+        status: 'Aktif',
+        password: newPass
+      });
+      try {
+        await sb.rpc('super_admin_reactivate_user', { p_email: resolvedEmail });
+      } catch (_) {}
+      try {
+        await sb.from('profiles').update({ status: 'Aktif' }).ilike('email', resolvedEmail);
+      } catch (_) {}
+    }
+
     if (matchedUser) {
       matchedUser.password = newPass;
       matchedUser.status = 'Aktif';
-      db.failedLoginAttempts[targetEmail] = 0;
+      db.failedLoginAttempts[resolvedEmail] = 0;
     }
 
-    if (sb && !usingDemo && targetEmail.includes('@')) {
-      try {
-        await callEdgeFunction('admin-user', {
-          action: 'update',
-          ...(matchedUser ? { user_id: matchedUser.id, full_name: matchedUser.fullName, role: matchedUser.role } : {}),
-          email: targetEmail,
-          status: 'Aktif',
-          password: newPass
-        });
-      } catch (err) {
-        console.warn('Edge Function admin-user fallback:', err.message);
-      }
-      try {
-        await sb.rpc('super_admin_reactivate_user', { p_email: targetEmail });
-      } catch (_) {}
-      try {
-        await sb.from('profiles').update({ status: 'Aktif' }).ilike('email', targetEmail);
-      } catch (_) {}
-    }
-
-    await markPasswordResetDone(reqId, targetEmail);
+    await markPasswordResetDone(reqId, resolvedEmail);
     await publishCrossDeviceNotification({
       id: 'notif-pwd-' + Date.now(),
       type: 'password_reset_done',
-      title: 'Reset Sandi Selesai: ' + (matchedUser ? matchedUser.fullName : targetEmail),
-      message: `Kata sandi baru untuk ${targetEmail} telah ditetapkan oleh Super Admin.`,
+      title: 'Reset Sandi Selesai: ' + (matchedUser ? matchedUser.fullName : resolvedEmail),
+      message: `Kata sandi baru untuk ${resolvedEmail} telah ditetapkan oleh Super Admin.`,
       targetRole: matchedUser ? matchedUser.role : 'ALL',
-      recipientName: matchedUser ? matchedUser.fullName : targetEmail,
+      recipientName: matchedUser ? matchedUser.fullName : resolvedEmail,
       refId: reqId || ''
     });
-    writeAudit('Reset Sandi Langsung', `${targetEmail} -> Password baru disimpan oleh Super Admin`);
+    writeAudit('Reset Sandi Langsung', `${resolvedEmail} -> Password baru disimpan oleh Super Admin`);
     closeModal();
     render();
-    toast(`Password baru untuk ${targetEmail} berhasil disimpan & aktif!`);
+    toast(`Password baru untuk ${resolvedEmail} berhasil disimpan & aktif lintas perangkat!`);
+  } catch (err) {
+    toast('Gagal memperbarui password di server: ' + (err?.message || err));
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = 'Simpan & Aktifkan Password'; }
   }
