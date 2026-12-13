@@ -2119,15 +2119,18 @@ async function loadProfileAndData(forceRefresh = false) {
       notifRes.data.forEach(n => {
         const nid = String(n.id || '');
         if (nid) seenNotifs.add(nid);
+        const rawType = n.type || n.kategori || 'info';
+        const rawTitle = n.title || n.judul || (rawType === 'password_reset' ? 'Permintaan Reset Sandi' : 'Notifikasi Sistem');
+        const rawMsg = n.message || n.pesan || n.description || '';
         mergedNotifs.push({
           id: n.id,
-          type: n.type || 'info',
-          title: n.title || 'Notifikasi Sistem',
-          meta: n.message || '',
+          type: rawType,
+          title: rawTitle,
+          meta: rawMsg,
           date: n.created_at ? new Date(n.created_at).toLocaleString('id-ID') : today(),
           targetRole: n.target_role ? (n.target_role === 'ALL' ? 'ALL' : normalizeRole(n.target_role)) : 'ALL',
           recipientName: n.recipient_name || '',
-          refId: n.ref_id || '',
+          refId: n.ref_id || n.referensi_id || '',
           status: n.status || 'unread'
         });
       });
@@ -2464,56 +2467,90 @@ async function submitForgotPassword() {
 
   try {
     if (!sb) initSupabaseClient();
+    const reqUuid = generateUuid();
     let resolvedName = ident;
     let resolvedRole = 'Pengurus/Anggota';
     let savedToServer = false;
 
+    const matchedLocal = (db.localUsers || []).find(u =>
+      (u.email && u.email.trim().toLowerCase() === ident.toLowerCase()) ||
+      (u.memberNo && u.memberNo.trim().toLowerCase() === ident.toLowerCase()) ||
+      (u.fullName && normKey(u.fullName) === normKey(ident))
+    );
+    if (matchedLocal) {
+      resolvedName = matchedLocal.fullName || ident;
+      resolvedRole = normalizeRole(matchedLocal.role || 'Pengurus/Anggota');
+    }
+
     if (sb && !usingDemo) {
-      // 1. Panggil fungsi RPC SECURITY DEFINER agar tembus dari halaman login (status anon)
       const { data: rpcData, error: rpcErr } = await sb.rpc('submit_password_reset_request', {
         p_identifier: ident,
-        p_full_name: ident,
-        p_role: 'Pengurus/Anggota',
+        p_full_name: resolvedName,
+        p_role: resolvedRole,
         p_note: note || '-'
       });
 
       if (!rpcErr && rpcData && rpcData.ok) {
         savedToServer = true;
-        resolvedName = rpcData.name || ident;
-        resolvedRole = rpcData.role || 'Pengurus/Anggota';
+        resolvedName = rpcData.name || resolvedName;
+        resolvedRole = rpcData.role || resolvedRole;
       } else {
-        // 2. Fallback insert langsung jika RPC belum dibuat di SQL Editor
-        const fallbackId = generateUuid();
         const { error: insErr } = await sb.from('password_reset_requests').insert({
-          id: fallbackId,
+          id: reqUuid,
           identifier: ident,
           member_id: ident,
-          full_name: ident,
-          role: 'Pengurus/Anggota',
+          full_name: resolvedName,
+          role: resolvedRole,
           note: note || '-',
           target_role: 'Super Admin',
           status: 'Menunggu',
           created_at: new Date().toISOString()
         });
-        if (insErr) {
-          throw new Error('Gagal menyimpan ke Supabase: ' + insErr.message);
-        }
-        savedToServer = true;
+        if (!insErr) savedToServer = true;
+      }
+
+      try {
         await sb.from('notifications').insert({
           id: generateUuid(),
           type: 'password_reset',
-          title: 'Permintaan Reset Sandi: ' + ident,
-          message: `Akun: ${ident} • Catatan: ${note || '-'}`,
+          title: `Permintaan Reset Sandi: ${resolvedName}`,
+          message: `Akun: ${ident} (${resolvedRole}) • Catatan: ${note || '-'}`,
           target_role: 'Super Admin',
-          ref_id: fallbackId,
+          recipient_name: 'Super Admin',
+          sender_name: resolvedName,
+          ref_id: reqUuid,
           status: 'unread',
           created_at: new Date().toISOString()
         });
-      }
+        savedToServer = true;
+      } catch (_) {}
+
+      try {
+        await sb.from('notifikasi').insert({
+          kategori: 'password_reset',
+          judul: `Permintaan Reset Sandi: ${resolvedName}`,
+          pesan: `Akun: ${ident} (${resolvedRole}) meminta ganti password baru. Catatan: ${note || '-'}`,
+          target_roles: ['super_admin'],
+          referensi_id: reqUuid
+        });
+      } catch (_) {}
+
+      try {
+        await sb.functions.invoke('push-notifikasi-role', {
+          body: {
+            event_type: 'password_reset',
+            title: `🔑 Lupa Password: ${resolvedName}`,
+            body: `Akun ${ident} meminta ganti password baru. Buka notifikasi untuk langsung menggantinya.`,
+            target_roles: ['super_admin'],
+            url: './index.html',
+            data: { type: 'password_reset', identifier: ident, ref_id: reqUuid }
+          }
+        });
+      } catch (_) {}
     }
 
     const reqObj = {
-      id: generateUuid(),
+      id: reqUuid,
       time: new Date().toLocaleString('id-ID'),
       date: today(),
       identifier: ident,
@@ -2525,13 +2562,26 @@ async function submitForgotPassword() {
     };
     db.passwordResetRequests = Array.isArray(db.passwordResetRequests) ? db.passwordResetRequests : [];
     db.passwordResetRequests.unshift(reqObj);
+
+    db.remoteNotifications = Array.isArray(db.remoteNotifications) ? db.remoteNotifications : [];
+    db.remoteNotifications.unshift({
+      id: 'notif-fp-' + reqUuid,
+      type: 'password_reset',
+      title: `Permintaan Reset Sandi: ${resolvedName}`,
+      meta: `Akun: ${ident} (${resolvedRole}) • Catatan: ${note || '-'}`,
+      date: reqObj.time,
+      targetRole: 'Super Admin',
+      recipientName: 'Super Admin',
+      refId: reqUuid,
+      status: 'unread'
+    });
     saveLocal();
 
     try { await syncEventToGoogleSheets('password_reset', reqObj); } catch (_) {}
 
     closeModal();
     toast(savedToServer
-      ? 'Permintaan reset password berhasil masuk ke server & HP Super Admin!'
+      ? 'Permintaan reset password berhasil masuk ke Notifikasi Super Admin!'
       : 'Permintaan disimpan lokal (mode offline).');
   } catch (err) {
     toast(err?.message || 'Gagal mengirim permintaan reset password.');
@@ -2543,6 +2593,28 @@ async function submitForgotPassword() {
   }
 }
 
+function isPasswordResetNotification(rn) {
+  if (!rn) return false;
+  const tp = String(rn.type || '').toLowerCase();
+  const ttl = String(rn.title || '').toLowerCase();
+  const mt = String(rn.meta || '').toLowerCase();
+  return tp === 'password_reset' || ttl.includes('reset sandi') || ttl.includes('lupa password') || mt.includes('reset kata sandi') || mt.includes('reset password') || mt.includes('ganti password');
+}
+
+function extractIdentifierFromResetNotif(rn) {
+  const rawMeta = String(rn.meta || '');
+  const rawTitle = String(rn.title || '');
+  const mAcc = rawMeta.match(/Akun:\s*([^\s•(]+)/i);
+  if (mAcc && mAcc[1]) return mAcc[1].trim();
+  const mEmail = (rawMeta + ' ' + rawTitle).match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+  if (mEmail && mEmail[0]) return mEmail[0].trim();
+  return rawTitle
+    .replace(/^Permintaan Reset Sandi:\s*/i, '')
+    .replace(/^🔑\s*Lupa Password:\s*/i, '')
+    .split('•')[0]
+    .trim();
+}
+
 function getSystemNotifications() {
   const u = getActiveUser();
   const role = normalizeRole(u.role);
@@ -2552,23 +2624,30 @@ function getSystemNotifications() {
     (db.lockedUserAlerts || []).filter(a => !a.resolved).forEach(a => {
       list.push({
         id: a.id,
-        title: `Akun Terkunci (3x Salah Sandi): ${a.fullName}`,
-        meta: `Email/ID: ${a.identifier} (${a.role}) otomatis dinonaktifkan.`,
-        date: a.time,
+        type: 'account_locked',
+        title: `Akun Terkunci (3x Salah Sandi): ${a.fullName || a.identifier || 'Pengguna'}`,
+        meta: `Email/ID: ${a.identifier || '-'} (${a.role || 'Anggota'}) otomatis dinonaktifkan.`,
+        date: a.time || today(),
         actionLabel: role === 'Super Admin' ? (appLang === 'en' ? 'Reactivate' : 'Aktifkan Kembali') : '',
-        actionFn: role === 'Super Admin' ? `reactivateLockedAccount('${String(a.identifier || '').replace(/'/g, "\\'")}', '${a.id}')` : ''
+        actionFn: role === 'Super Admin' ? `reactivateLockedAccount('${String(a.identifier || '').replace(/'/g, "\'")}', '${a.id}')` : ''
       });
     });
 
-    (db.passwordResetRequests || []).filter(r => r.status === 'Menunggu' || r.status === 'pending').forEach(r => {
-      const safeIdent = String(r.identifier || r.fullName || '').replace(/'/g, "\\'");
-      const safeReqId = String(r.id || '').replace(/'/g, "\\'");
+    (db.passwordResetRequests || []).filter(r => {
+      const st = String(r.status || 'Menunggu').toLowerCase();
+      return st === 'menunggu' || st === 'pending' || st === 'unread';
+    }).forEach(r => {
+      const identVal = r.identifier || r.fullName || '-';
+      const nameVal = r.fullName || r.identifier || 'Pemohon';
+      const safeIdent = String(identVal).replace(/'/g, "\'");
+      const safeReqId = String(r.id || '').replace(/'/g, "\'");
       list.push({
         id: r.id,
-        title: `Permintaan Reset Sandi: ${r.fullName}`,
-        meta: `Akun: ${r.identifier} (${r.role || 'Pengurus/Anggota'}) • Catatan: ${r.note}`,
-        date: r.time || r.date,
-        actionLabel: role === 'Super Admin' ? '🔑 Ubah Password' : '',
+        type: 'password_reset',
+        title: `🔑 Lupa Password: ${nameVal}`,
+        meta: `Akun: ${identVal} (${r.role || 'Pengurus/Anggota'}) • Catatan: ${r.note || '-'}`,
+        date: r.time || r.date || today(),
+        actionLabel: role === 'Super Admin' ? '🔑 Ganti Password Sekarang' : '',
         actionFn: role === 'Super Admin' ? `openPasswordResetDirect('${safeIdent}', '${safeReqId}')` : ''
       });
     });
@@ -2582,6 +2661,7 @@ function getSystemNotifications() {
           (role === 'Anggota' && normKey(ap.applicant) === normKey(u.fullName))) {
         list.push({
           id: ap.id,
+          type: 'approval',
           title: `Menunggu Approval: ${ap.type}`,
           meta: `${ap.applicant} mengajukan ${ap.amount ? money(ap.amount) : ''} — ${ap.note}`,
           date: ap.date,
@@ -2592,6 +2672,7 @@ function getSystemNotifications() {
     } else if (role === 'Anggota' && normKey(ap.applicant) === normKey(u.fullName)) {
       list.push({
         id: ap.id + '-' + ap.status,
+        type: 'approval_result',
         title: `Status Pengajuan (${ap.status}): ${ap.type}`,
         meta: `${ap.note}${ap.decidedBy ? ' • Oleh: ' + ap.decidedBy : ''}`,
         date: ap.date,
@@ -2602,25 +2683,24 @@ function getSystemNotifications() {
   });
 
   (db.remoteNotifications || []).forEach(rn => {
+    const isPwdReset = isPasswordResetNotification(rn);
+    if (isPwdReset && String(rn.status || '').toLowerCase() === 'read') return;
     if (list.some(x => x.id === rn.id || (rn.refId && x.id === rn.refId))) return;
-    const matchRole = rn.targetRole === 'ALL' || rn.targetRole === role || ((role === "Super Admin" || role === "Admin") && (rn.targetRole === "Admin" || rn.targetRole === "Ketua"));
+    const matchRole = rn.targetRole === 'ALL' || rn.targetRole === role || ((role === "Super Admin" || role === "Admin") && (rn.targetRole === "Admin" || rn.targetRole === "Ketua" || rn.targetRole === "Super Admin"));
     const matchUser = rn.recipientName && normKey(rn.recipientName) === normKey(u.fullName);
     if (matchRole || matchUser) {
-      const extractedIdent = String(rn.meta || rn.title || '')
-        .replace(/^Permintaan Reset Sandi:\s*/i, '')
-        .replace(/^Akun:\s*/i, '')
-        .split('•')[0]
-        .replace(/\s*meminta reset kata sandi baru\.?/i, '')
-        .trim()
-        .replace(/'/g, "\\'");
-      const safeRefId = String(rn.refId || rn.id || '').replace(/'/g, "\\'");
+      const extractedIdent = extractIdentifierFromResetNotif(rn).replace(/'/g, "\'");
+      const safeRefId = String(rn.refId || rn.id || '').replace(/'/g, "\'");
+      const safeTitle = String(rn.title || (isPwdReset ? 'Permintaan Reset Sandi' : 'Notifikasi Sistem')).trim();
+      const safeMeta = String(rn.meta || (isPwdReset ? `Akun: ${extractedIdent || '-'} meminta ganti password baru.` : 'Pembaruan sistem koperasi.')).trim();
       list.push({
         id: rn.id,
-        title: rn.title,
-        meta: rn.meta,
-        date: rn.date,
-        actionLabel: rn.type === 'password_reset' && role === 'Super Admin' ? '🔑 Ubah Password' : '',
-        actionFn: rn.type === 'password_reset' && role === 'Super Admin' ? `openPasswordResetDirect('${extractedIdent}', '${safeRefId}')` : ''
+        type: isPwdReset ? 'password_reset' : (rn.type || 'info'),
+        title: safeTitle,
+        meta: safeMeta,
+        date: rn.date || today(),
+        actionLabel: isPwdReset && role === 'Super Admin' ? '🔑 Ganti Password Sekarang' : '',
+        actionFn: isPwdReset && role === 'Super Admin' ? `openPasswordResetDirect('${extractedIdent}', '${safeRefId}')` : ''
       });
     }
   });
@@ -2646,16 +2726,19 @@ async function openNotificationCenter() {
   localStorage.setItem('kbi_read_notifs', JSON.stringify(readNotifIds));
   updateNotifDot();
 
-  const html = items.length ? items.map(it => `
-    <div class="notif-card-item unread">
-      <div>
-        <div class="notif-card-title">${escapeHtml(it.title)} <span class="notif-pill-new">${appLang === 'en' ? 'New' : 'Baru'}</span></div>
-        <div class="notif-card-meta">${escapeHtml(it.meta)}</div>
-        <div class="notif-card-date">${escapeHtml(it.date)}</div>
+  const html = items.length ? items.map(it => {
+    const isResetCard = it.type === 'password_reset';
+    return `
+    <div class="notif-card-item unread" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;${isResetCard ? 'border-color:#f59e0b;background:#fffbeb;' : ''}">
+      <div style="flex:1;min-width:200px">
+        <div class="notif-card-title" style="color:#1e1b4b;font-weight:800;font-size:13.5px;line-height:1.4">${escapeHtml(it.title || 'Notifikasi Sistem')} <span class="notif-pill-new">${isResetCard ? 'Lupa Password' : (appLang === 'en' ? 'New' : 'Baru')}</span></div>
+        <div class="notif-card-meta" style="color:#374151;font-size:12.5px;line-height:1.45;margin-top:4px">${escapeHtml(it.meta || '-')}</div>
+        <div class="notif-card-date" style="color:#6b7280;font-size:11px;margin-top:4px">${escapeHtml(it.date || '')}</div>
       </div>
-      ${it.actionLabel && it.actionFn ? `<button type="button" class="tiny" onclick="${it.actionFn}">${it.actionLabel}</button>` : ''}
+      ${it.actionLabel && it.actionFn ? `<button type="button" class="${isResetCard ? 'btn primary' : 'tiny'}" style="${isResetCard ? 'padding:8px 12px;font-size:12px;white-space:nowrap' : ''}" onclick="${it.actionFn}">${it.actionLabel}</button>` : ''}
     </div>
-  `).join('') : `<div class="empty">${appLang === 'en' ? 'No new notifications at the moment.' : 'Belum ada notifikasi baru saat ini.'}</div>`;
+  `;
+  }).join('') : `<div class="empty">${appLang === 'en' ? 'No new notifications at the moment.' : 'Belum ada notifikasi baru saat ini.'}</div>`;
 
   const permStatus = getPhoneNotifPermissionStatus();
   const notifBannerHtml = `
@@ -5282,19 +5365,19 @@ function settings() {
           <thead><tr><th>Waktu</th><th>Email / ID</th><th>Nama &amp; Jabatan</th><th>Catatan / WA</th><th>Aksi Super Admin</th></tr></thead>
           <tbody>
             ${pendingResets.map(r => {
-              const safeIdent = String(r.identifier || r.fullName || '').replace(/'/g, "\\'");
-              const safeReqId = String(r.id || '').replace(/'/g, "\\'");
+              const targetUsr = db.localUsers.find(x =>
+                (x.email || '').toLowerCase() === (r.identifier || '').toLowerCase() ||
+                (x.memberNo || '').toLowerCase() === (r.identifier || '').toLowerCase() ||
+                normKey(x.fullName) === normKey(r.fullName)
+              );
               return `<tr>
                 <td>${escapeHtml(r.time || r.date || '-')}</td>
                 <td><b>${escapeHtml(r.identifier)}</b></td>
                 <td><b>${escapeHtml(r.fullName)}</b> <span class="sub">(${escapeHtml(r.role || 'Pengurus/Anggota')})</span></td>
                 <td>${escapeHtml(r.note || '-')}</td>
-                <td>
-                  <div class="actions">
-                    <button type="button" class="btn primary" style="padding:6px 10px;font-size:11px" onclick="openPasswordResetDirect('${safeIdent}', '${safeReqId}')">🔑 Ubah Password</button>
-                    <button type="button" class="tiny" onclick="markPasswordResetDone('${safeReqId}', '${safeIdent}')">✓ Selesai</button>
-                  </div>
-                </td>
+                <td>${targetUsr
+                  ? `<button type="button" class="btn primary" style="padding:6px 10px;font-size:11px" onclick="openAdminResetUserModal('${targetUsr.id}')">🔑 Buat Password Baru</button>`
+                  : `<span class="sub">Akun belum cocok — pilih manual di tabel pengguna di bawah</span>`}</td>
               </tr>`;
             }).join('')}
           </tbody>
@@ -5549,7 +5632,7 @@ async function markPasswordResetDone(reqId, identifier) {
   });
   (db.remoteNotifications || []).forEach(n => {
     if ((reqId && (String(n.id) === String(reqId) || String(n.refId) === String(reqId))) ||
-        (n.type === 'password_reset' && key && String(n.meta || n.title || '').toLowerCase().includes(key))) {
+        (isPasswordResetNotification(n) && key && String(n.meta || n.title || '').toLowerCase().includes(key))) {
       n.status = 'read';
       if (!readNotifIds.includes(n.id)) readNotifIds.push(n.id);
     }
@@ -5583,28 +5666,25 @@ function openPasswordResetDirect(identifier, reqId) {
     (x.fullName && normKey(x.fullName) === normKey(cleanIdent))
   );
 
-  if (matchedUser) {
-    openAdminResetUserModal(matchedUser.id, reqId);
-    return;
-  }
-
+  const defaultEmail = matchedUser ? (matchedUser.email || cleanIdent) : cleanIdent;
   const randomInit = generateStrongRandomPassword(10);
-  openModal('🔑 Ubah Password Pemohon Lupa Sandi', `
+
+  openModal('🔑 Ganti Password Pemohon Lupa Sandi', `
     <div class="notice-box" style="border-color:#f59e0b;background:#fffbeb;color:#92400e">
-      Pemohon: <b>${escapeHtml(cleanIdent || '-')}</b><br>
-      Pilih akun target di bawah ini (atau biarkan email pemohon) lalu masukkan kata sandi baru untuk dikirim dan diaktifkan.
+      Pemohon: <b>${escapeHtml(matchedUser ? `${matchedUser.fullName} (${matchedUser.role})` : (cleanIdent || '-'))}</b><br>
+      Masukkan kata sandi baru di bawah ini, lalu klik <b>Simpan &amp; Aktifkan Password</b> agar pemohon bisa langsung masuk kembali.
     </div>
     <div class="form-grid">
       <div class="field full">
         <label>Pilih Akun Pengguna Terdaftar</label>
         <select id="directResetUserSelect" onchange="const sel=this.options[this.selectedIndex];const em=sel.getAttribute('data-email');if(em)document.getElementById('directResetEmail').value=em;">
-          <option value="" data-email="${escapeHtml(cleanIdent)}">-- Gunakan Email/ID Pemohon: ${escapeHtml(cleanIdent)} --</option>
-          ${(db.localUsers || []).map(u => `<option value="${u.id}" data-email="${escapeHtml(u.email || '')}" ${(u.email || '').toLowerCase() === key ? 'selected' : ''}>${escapeHtml(u.fullName)} (${escapeHtml(u.email)} — ${escapeHtml(normalizeRole(u.role))})</option>`).join('')}
+          <option value="${matchedUser ? matchedUser.id : ''}" data-email="${escapeHtml(defaultEmail)}">-- ${matchedUser ? `${escapeHtml(matchedUser.fullName)} (${escapeHtml(defaultEmail)})` : `Gunakan Email/ID Pemohon: ${escapeHtml(cleanIdent)}`} --</option>
+          ${(db.localUsers || []).map(u => `<option value="${u.id}" data-email="${escapeHtml(u.email || '')}" ${(matchedUser && matchedUser.id === u.id) || (u.email || '').toLowerCase() === key ? 'selected' : ''}>${escapeHtml(u.fullName)} (${escapeHtml(u.email)} — ${escapeHtml(normalizeRole(u.role))})</option>`).join('')}
         </select>
       </div>
       <div class="field full">
         <label>Email / ID Akun yang Direset</label>
-        <input id="directResetEmail" value="${escapeHtml(cleanIdent)}" placeholder="contoh: ketuakoperasi1@gmail.com">
+        <input id="directResetEmail" value="${escapeHtml(defaultEmail)}" placeholder="contoh: ketuakoperasi1@gmail.com">
       </div>
       <div class="field full">
         <label>Password Baru (Minimal 6 Karakter)</label>
@@ -5616,10 +5696,10 @@ function openPasswordResetDirect(identifier, reqId) {
       </div>
     </div>
     <div class="modal-actions" style="justify-content:space-between">
-      <button type="button" class="btn" onclick="closeModal();markPasswordResetDone('${String(reqId || '').replace(/'/g, "\\'")}', '${cleanIdent.replace(/'/g, "\\'")}')">✓ Tandai Selesai Saja</button>
+      <button type="button" class="btn" onclick="closeModal();markPasswordResetDone('${String(reqId || '').replace(/'/g, "\'")}', '${defaultEmail.replace(/'/g, "\'")}')">✓ Tandai Selesai</button>
       <div style="display:flex;gap:8px">
         <button type="button" class="btn" onclick="closeModal()">Batal</button>
-        <button type="button" class="btn primary" id="btnSubmitDirectReset" onclick="submitDirectPasswordReset('${String(reqId || '').replace(/'/g, "\\'")}')">Simpan Password Baru</button>
+        <button type="button" class="btn primary" id="btnSubmitDirectReset" onclick="submitDirectPasswordReset('${String(reqId || '').replace(/'/g, "\'")}')">Simpan &amp; Aktifkan Password</button>
       </div>
     </div>
   `);
@@ -5638,29 +5718,21 @@ async function submitDirectPasswordReset(reqId) {
     (x.email && x.email.trim().toLowerCase() === targetEmail)
   );
 
-  if (matchedUser) {
-    const fakeForm = document.createElement('div');
-    fakeForm.style.display = 'none';
-    fakeForm.innerHTML = `
-      <input id="admEditName" value="${escapeHtml(matchedUser.fullName)}">
-      <input id="admEditRole" value="${escapeHtml(normalizeRole(matchedUser.role))}">
-      <input id="admEditStatus" value="Aktif">
-      <input id="admEditPass" value="${escapeHtml(newPass)}">
-    `;
-    document.body.appendChild(fakeForm);
-    await saveManagedUser(matchedUser.id, reqId);
-    fakeForm.remove();
-    return;
-  }
-
   const btn = document.getElementById('btnSubmitDirectReset');
-  if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan ke Supabase...'; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Menyimpan Password...'; }
 
   try {
+    if (matchedUser) {
+      matchedUser.password = newPass;
+      matchedUser.status = 'Aktif';
+      db.failedLoginAttempts[targetEmail] = 0;
+    }
+
     if (sb && !usingDemo && targetEmail.includes('@')) {
       try {
         await callEdgeFunction('admin-user', {
           action: 'update',
+          ...(matchedUser ? { user_id: matchedUser.id, full_name: matchedUser.fullName, role: matchedUser.role } : {}),
           email: targetEmail,
           status: 'Aktif',
           password: newPass
@@ -5680,22 +5752,22 @@ async function submitDirectPasswordReset(reqId) {
     await publishCrossDeviceNotification({
       id: 'notif-pwd-' + Date.now(),
       type: 'password_reset_done',
-      title: 'Reset Sandi Selesai: ' + targetEmail,
+      title: 'Reset Sandi Selesai: ' + (matchedUser ? matchedUser.fullName : targetEmail),
       message: `Kata sandi baru untuk ${targetEmail} telah ditetapkan oleh Super Admin.`,
-      targetRole: 'ALL',
-      recipientName: targetEmail,
+      targetRole: matchedUser ? matchedUser.role : 'ALL',
+      recipientName: matchedUser ? matchedUser.fullName : targetEmail,
       refId: reqId || ''
     });
     writeAudit('Reset Sandi Langsung', `${targetEmail} -> Password baru disimpan oleh Super Admin`);
     closeModal();
     render();
-    toast(`Password baru untuk ${targetEmail} berhasil disimpan!`);
+    toast(`Password baru untuk ${targetEmail} berhasil disimpan & aktif!`);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Simpan Password Baru'; }
+    if (btn) { btn.disabled = false; btn.textContent = 'Simpan & Aktifkan Password'; }
   }
 }
 
-function openAdminResetUserModal(userId, reqId = '') {
+function openAdminResetUserModal(userId) {
   const usr = db.localUsers.find(x => x.id === userId);
   if (!usr) return;
   const randomInit = generateStrongRandomPassword(12);
@@ -5726,12 +5798,12 @@ function openAdminResetUserModal(userId, reqId = '') {
     </div>
     <div class="modal-actions">
       <button class="btn" onclick="closeModal()">Batal</button>
-      <button class="btn primary" id="btnSaveManagedUser" onclick="saveManagedUser('${usr.id}', '${String(reqId || '').replace(/'/g, "\\'")}')">Simpan Perubahan Akun</button>
+      <button class="btn primary" id="btnSaveManagedUser" onclick="saveManagedUser('${usr.id}')">Simpan Perubahan Akun</button>
     </div>
   `);
 }
 
-async function saveManagedUser(userId, reqId = '') {
+async function saveManagedUser(userId) {
   const usr = db.localUsers.find(x => x.id === userId);
   if (!usr) return;
   const newName = document.getElementById('admEditName').value.trim();
@@ -5758,7 +5830,6 @@ async function saveManagedUser(userId, reqId = '') {
 
   (db.passwordResetRequests || []).forEach(r => {
     if (
-      (reqId && String(r.id) === String(reqId)) ||
       (r.identifier || '').toLowerCase() === (usr.email || '').toLowerCase() ||
       (r.identifier || '').toLowerCase() === (usr.memberNo || '').toLowerCase() ||
       normKey(r.fullName) === normKey(usr.fullName)
@@ -5766,17 +5837,6 @@ async function saveManagedUser(userId, reqId = '') {
       r.status = 'Selesai';
     }
   });
-  (db.remoteNotifications || []).forEach(n => {
-    if (
-      (reqId && (String(n.id) === String(reqId) || String(n.refId) === String(reqId))) ||
-      (n.type === 'password_reset' && String(n.meta || n.title || '').toLowerCase().includes((usr.email || '').toLowerCase()))
-    ) {
-      n.status = 'read';
-      if (!readNotifIds.includes(n.id)) readNotifIds.push(n.id);
-    }
-  });
-  if (reqId && !readNotifIds.includes(reqId)) readNotifIds.push(reqId);
-  localStorage.setItem('kbi_read_notifs', JSON.stringify(readNotifIds));
   (db.lockedUserAlerts || []).forEach(a => {
     if ((a.identifier || '').toLowerCase() === (usr.email || '').toLowerCase()) a.resolved = true;
   });
@@ -5815,10 +5875,6 @@ async function saveManagedUser(userId, reqId = '') {
         await sb.from('password_reset_requests')
           .update({ status: 'Selesai' })
           .ilike('identifier', usr.email);
-        if (reqId && isValidUuid(reqId)) {
-          await sb.from('password_reset_requests').update({ status: 'Selesai' }).eq('id', reqId);
-          await sb.from('notifications').update({ status: 'read' }).or(`id.eq.${reqId},ref_id.eq.${reqId}`);
-        }
       } catch (_) {}
     }
   }
