@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="theme-color" content="#6d28d9">
 <link id="faviconLink" rel="icon" type="image/svg+xml" href="">
 <link id="appleTouchIconLink" rel="apple-touch-icon" href="">
@@ -29,7 +29,8 @@ html,body{
   background:radial-gradient(circle at 10% 6%,#ece4ff 0%,var(--bg) 52%,#eef2ff 100%);
   color:var(--ink);
   font:14px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
-  overflow-x:hidden;width:100%
+  overflow-x:hidden;width:100%;
+  -webkit-text-size-adjust:100%
 }
 button,input,select,textarea{font:inherit}
 button{cursor:pointer}
@@ -491,21 +492,16 @@ td b{font-size:10.5px}
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="app_5v2.js?v=20261214-2"></script>
+<script src="./app_5v2.js" onerror="var e=document.getElementById('loginError');if(e){e.textContent='File app_5v2.js tidak ditemukan di server! Pastikan nama file persis app_5v2.js (huruf kecil semua) di folder yang sama dengan index.html.';e.style.display='block';}"></script>
 <script>
 if ("serviceWorker" in navigator) {
-  let swRefreshing = false;
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!swRefreshing) {
-      swRefreshing = true;
-      window.location.reload();
-    }
-  });
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then(reg => {
-      if (reg.waiting) reg.waiting.postMessage("SKIP_WAITING");
-      reg.update().catch(() => {});
+    navigator.serviceWorker.getRegistrations().then(regs => {
+      regs.forEach(reg => reg.unregister());
     }).catch(() => {});
+    if ("caches" in window) {
+      caches.keys().then(keys => keys.forEach(k => caches.delete(k))).catch(() => {});
+    }
   });
 }
 </script>
