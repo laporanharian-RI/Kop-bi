@@ -325,7 +325,7 @@ const ROLE_PERMISSIONS = {
   'Ketua': {
     dashboard: 'Semua Akses', members: 'Lihat', memberReg: 'Setujui',
     savings: 'Pantau', financeTx: 'Setujui', reports: 'Lihat',
-    documents: 'Lihat', settings: 'Otorisasi', approvals: 'Semua Sesuai Kewenangan'
+    documents: 'Kelola', settings: 'Otorisasi', approvals: 'Semua Sesuai Kewenangan'
   },
   'Admin': {
     dashboard: 'Administrasi', members: 'Kelola', memberReg: 'Kelola',
@@ -1989,13 +1989,14 @@ async function loadProfileAndData(forceRefresh = false) {
       }
     };
 
-    const [mRes, sRes, lRes, pRes, cRes, aRes, profRes, fpRes, notifRes, shuRes, finRepRes, cfgRes] = await Promise.all([
+    const [mRes, sRes, lRes, pRes, cRes, aRes, docRes, profRes, fpRes, notifRes, shuRes, finRepRes, cfgRes] = await Promise.all([
       safeSelect('members', 'created_at', false),
       safeSelect('savings_transactions', 'created_at', false),
       safeSelect('loans', 'created_at', false),
       safeSelect('installment_payments', 'created_at', false),
       safeSelect('cash_transactions', 'created_at', false),
       safeSelect('approvals', 'created_at', false),
+      safeSelect('documents', 'created_at', false),
       safeSelect('profiles', null, false),
       safeSelect('password_reset_requests', 'created_at', false),
       safeSelect('notifications', 'created_at', false),
@@ -2128,6 +2129,27 @@ async function loadProfileAndData(forceRefresh = false) {
               : (Array.isArray(loc.photos) && loc.photos.length ? loc.photos : (linkedLoan && Array.isArray(linkedLoan.photos) ? linkedLoan.photos : []))
           };
         });
+    }
+    if (docRes && !docRes.error && Array.isArray(docRes.data)) {
+      const localDocMap = new Map((db.documents || []).map(x => [String(x.id), x]));
+      const remoteDocs = docRes.data.map(r => {
+        const loc = localDocMap.get(String(r.id)) || {};
+        return {
+          id: r.id,
+          refId: r.ref_id || loc.refId || '',
+          number: r.doc_number || r.number || r.document_no || loc.number || 'DOC',
+          date: r.doc_date || r.date || (r.created_at ? String(r.created_at).slice(0, 10) : today()),
+          title: r.title || r.doc_title || loc.title || 'Dokumen Koperasi',
+          owner: mapLegacyMemberName(r.owner || r.member_name || r.owner_name || loc.owner || 'Umum / Organisasi'),
+          category: r.category || loc.category || 'Organisasi',
+          docProofType: r.doc_proof_type || r.proof_type || loc.docProofType || r.title || '-',
+          photos: Array.isArray(r.photos) && r.photos.length ? r.photos : (loc.photos || []),
+          status: r.status || loc.status || 'Terlampir'
+        };
+      });
+      const remoteDocIds = new Set(remoteDocs.map(d => String(d.id)));
+      const localProofOnly = (db.documents || []).filter(d => !remoteDocIds.has(String(d.id)) && String(d.id || '').startsWith('doc-bkt-'));
+      db.documents = [...remoteDocs, ...localProofOnly];
     }
     if (!profRes.error && Array.isArray(profRes.data) && profRes.data.length) {
       const deletedEm = new Set((Array.isArray(db.deletedUsers) ? db.deletedUsers : []).map(d => String(d.email || '').trim().toLowerCase()).filter(Boolean));
@@ -4867,38 +4889,65 @@ function getReportCatalog() {
 function renderReportPreviewHTML(selectedKey) {
   const cat = getReportCatalog();
   const keys = selectedKey === 'all' ? Object.keys(cat) : [selectedKey];
+  const fiscalYear = escapeHtml(db.settings.year || '2026');
+  const printDate = today();
 
-  return keys.map(k => {
+  return keys.map((k, sheetIdx) => {
     const rep = cat[k];
     if (!rep) return '';
+    const docNo = `LAP-${String(sheetIdx + 1).padStart(2, '0')}/${k.toUpperCase()}/KBI/${fiscalYear}`;
     return `
-      <div class="doc-sheet" style="margin-bottom:18px">
-        <div class="doc-head">
-          <div>
-            <h3>${escapeHtml(db.settings.name)}</h3>
-            <p>${escapeHtml(db.settings.address)} • Telp: ${escapeHtml(db.settings.phone)}</p>
+      <div class="doc-sheet" style="margin-bottom:20px">
+        <div class="doc-letterhead">
+          <div style="display:flex;align-items:flex-start;gap:12px;flex:1;min-width:220px">
+            <div class="doc-logo-box">${LOGO_SVG}</div>
+            <div class="doc-org-info">
+              <div class="doc-org-tag">KOP SURAT RESMI KOPERASI</div>
+              <h4>${escapeHtml(db.settings.name)}</h4>
+              <p>${escapeHtml(db.settings.address || '-')}</p>
+              <p>Telp: ${escapeHtml(db.settings.phone || '-')} • Email: ${escapeHtml(db.settings.email || '-')}</p>
+            </div>
           </div>
-          <div style="text-align:right">
-            <div style="font-size:10px;font-weight:800;color:#6d28d9;letter-spacing:.8px">DOKUMEN RESMI KOPERASI</div>
-            <div style="font-size:11px;color:#666">Tanggal Cetak: ${today()}</div>
+          <div class="doc-meta-box">
+            <div><b>No. Dokumen:</b> ${docNo}</div>
+            <div><b>Tahun Buku:</b> ${fiscalYear}</div>
+            <div><b>Tanggal Cetak:</b> ${printDate}</div>
           </div>
         </div>
-        <div class="doc-title">${escapeHtml(rep.title)}</div>
-        <div class="doc-sub">${escapeHtml(rep.subtitle)} • <b>${escapeHtml(rep.summary)}</b></div>
+
+        <div class="doc-title-bar">
+          <h2>${escapeHtml(rep.title.toUpperCase())}</h2>
+          <p>${escapeHtml(rep.subtitle)} • <b>${escapeHtml(rep.summary)}</b></p>
+        </div>
+
         <table class="doc-table">
           <thead><tr>${rep.headers.map(h => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>
           <tbody>
             ${rep.rows.length ? rep.rows.map(r => `<tr>${r.map((cell, idx) => {
               const isMoneyCol = typeof cell === 'number' || (typeof cell === 'string' && /^Rp/.test(cell));
-              const formatted = typeof cell === 'number' && !['Tenor (Bln)', 'Jasa/Bln (%)', 'Angsuran Ke', 'Tahun'].includes(rep.headers[idx]) ? money(cell) : escapeHtml(cell);
-              return `<td style="${isMoneyCol ? 'text-align:right;font-weight:600' : ''}">${formatted}</td>`;
-            }).join('')}</tr>`).join('') : `<tr><td colspan="${rep.headers.length}" style="text-align:center;color:#777;padding:14px">Belum ada data tercatat pada kategori ini.</td></tr>`}
+              const isNumCol = isMoneyCol && !['Tenor (Bln)', 'Jasa/Bln (%)', 'Angsuran Ke', 'Tahun'].includes(rep.headers[idx]);
+              const formatted = typeof cell === 'number' && isNumCol ? money(cell) : escapeHtml(cell);
+              return `<td class="${isNumCol ? 'num' : ''}" style="${isNumCol ? 'font-weight:600' : ''}">${formatted}</td>`;
+            }).join('')}</tr>`).join('') : `<tr><td colspan="${rep.headers.length}" style="text-align:center;color:#777;padding:16px">Belum ada data tercatat pada kategori ini.</td></tr>`}
           </tbody>
         </table>
-        <div class="doc-sign">
-          <div><p>Mengetahui,</p><div class="line">${escapeHtml(db.settings.ketuaName)}</div><small>Ketua Koperasi</small></div>
-          <div><p>Diperiksa,</p><div class="line">${escapeHtml(db.settings.sekretarisName)}</div><small>Sekretaris</small></div>
-          <div><p>Dibuat oleh,</p><div class="line">${escapeHtml(db.settings.bendaharaName)}</div><small>Bendahara</small></div>
+
+        <div class="doc-sign-grid">
+          <div>
+            <div>Mengetahui,</div>
+            <div><b>Ketua Koperasi</b></div>
+            <div class="doc-sign-line">${escapeHtml(db.settings.ketuaName || 'Ketua Koperasi')}</div>
+          </div>
+          <div>
+            <div>Diperiksa oleh,</div>
+            <div><b>Sekretaris</b></div>
+            <div class="doc-sign-line">${escapeHtml(db.settings.sekretarisName || 'Sekretaris Koperasi')}</div>
+          </div>
+          <div>
+            <div>Dibuat oleh,</div>
+            <div><b>Bendahara</b></div>
+            <div class="doc-sign-line">${escapeHtml(db.settings.bendaharaName || 'Bendahara Koperasi')}</div>
+          </div>
         </div>
       </div>
     `;
@@ -4909,6 +4958,7 @@ function reports() {
   const u = getActiveUser();
   const isMember = u.role === 'Anggota';
   const cat = getReportCatalog();
+  const catKeys = Object.keys(cat);
   const activeRep = previewDocKey !== 'all' && cat[previewDocKey] ? cat[previewDocKey] : null;
 
   return `
@@ -4917,50 +4967,56 @@ function reports() {
         <h2>${t('navReports')}</h2>
         <p>${appLang === 'en' ? 'Export CSV/XLS & print official cooperative PDF reports' : 'Unduh rekap CSV/XLS dan pratinjau/cetak laporan resmi koperasi ke PDF'} (${(ROLE_PERMISSIONS[u.role] && ROLE_PERMISSIONS[u.role].reports) || 'Ringkasan'})</p>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn" onclick="syncFinanceReportsToSupabase(false)">↻ Sinkron Supabase</button>
-        <button class="btn" onclick="exportAllReportsCSV()">⬇ Ekspor CSV</button>
-        <button class="btn" onclick="exportAllReportsXLS()">📊 Ekspor XLS</button>
-        <button class="btn primary" onclick="printReportPreview()">🖨 Cetak / Simpan PDF</button>
+      <div class="rep-top-actions">
+        <button type="button" class="btn" onclick="syncFinanceReportsToSupabase(false)">↻ Sinkron Supabase</button>
+        <button type="button" class="btn" onclick="exportAllReportsCSV()">⬇ Ekspor Semua CSV</button>
+        <button type="button" class="btn" onclick="exportAllReportsXLS()">📊 Ekspor Semua XLS</button>
+        <button type="button" class="btn primary" onclick="printReportPreview()">🖨 Cetak / Simpan PDF</button>
       </div>
-    </div>
-
-    <div class="panel" style="margin-bottom:14px">
-      <div class="panel-head">
-        <div>
-          <h3>${appLang === 'en' ? 'Select Report Type to Preview & Print PDF' : 'Pilih Jenis Laporan untuk Pratinjau & Cetak PDF'}</h3>
-          <p>${appLang === 'en' ? 'Click a report button below to inspect its formatted table before printing or saving as PDF' : 'Klik salah satu jenis laporan di bawah ini untuk melihat tampilan tabel rapi sebelum dicetak atau disimpan sebagai PDF'}</p>
-        </div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn ${previewDocKey === 'all' ? 'primary' : ''}" onclick="previewDocKey='all';render()">Semua Laporan</button>
-        ${Object.keys(cat).map(k => `<button class="btn ${previewDocKey === k ? 'primary' : ''}" onclick="previewDocKey='${k}';render()">${escapeHtml(cat[k].title.replace(/^Laporan\s+/i, ''))}</button>`).join('')}
-      </div>
-      ${activeRep ? `
-        <div style="margin-top:12px;padding-top:12px;border-top:1px dashed var(--line);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-          <div style="font-size:12px;color:var(--muted)">${appLang === 'en' ? 'Selected report' : 'Laporan aktif'}: <b>${escapeHtml(activeRep.title)}</b> • ${escapeHtml(activeRep.summary)}</div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="tiny" onclick="exportSingleReportCSV('${activeRep.key}')">⬇ CSV (${activeRep.key})</button>
-            <button class="tiny" onclick="exportSingleReportXLS('${activeRep.key}')">📊 XLS (${activeRep.key})</button>
-            <button class="btn primary" style="padding:7px 12px;font-size:11px" onclick="printReportPreview()">🖨 Cetak PDF Laporan Ini</button>
-          </div>
-        </div>
-      ` : ''}
     </div>
 
     ${!isMember ? `
-    <div class="report-grid" style="margin-bottom:16px">
-      <div class="report-card"><h4>Data Anggota</h4><p>${db.members.length} anggota terdaftar</p><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="tiny" onclick="exportSingleReportCSV('members')">⬇ CSV</button><button class="tiny" onclick="previewDocKey='members';render()">👁 Pratinjau</button></div></div>
-      <div class="report-card"><h4>Simpanan Anggota</h4><p>${db.savings.length} transaksi simpanan</p><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="tiny" onclick="exportSingleReportCSV('savings')">⬇ CSV</button><button class="tiny" onclick="previewDocKey='savings';render()">👁 Pratinjau</button></div></div>
-      <div class="report-card"><h4>Pinjaman &amp; Angsuran</h4><p>${db.loans.length} pinjaman • ${db.payments.length} angsuran</p><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="tiny" onclick="exportSingleReportCSV('loans')">⬇ CSV</button><button class="tiny" onclick="previewDocKey='loans';render()">👁 Pratinjau</button></div></div>
-      <div class="report-card"><h4>Kas, Neraca &amp; PHU</h4><p>${db.cash.length} mutasi kas • ${db.shu.length} SHU</p><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="tiny" onclick="exportSingleReportCSV('neraca')">⬇ CSV</button><button class="tiny" onclick="previewDocKey='neraca';render()">👁 Pratinjau</button></div></div>
+    <div class="rep-grid">
+      ${catKeys.map(k => {
+        const rep = cat[k];
+        const isActive = previewDocKey === k;
+        return `
+          <div class="rep-card ${isActive ? 'active-preview' : ''}">
+            <div>
+              <div class="rep-top">
+                <b>${escapeHtml(rep.title.replace(/^Laporan\s+/i, ''))}</b>
+                <span class="rep-badge">${rep.rows.length} baris</span>
+              </div>
+              <p style="margin-top:6px">${escapeHtml(rep.summary)}</p>
+            </div>
+            <div class="rep-actions">
+              <button type="button" class="tiny ${isActive ? 'primary' : ''}" onclick="previewDocKey='${k}';render()">👁 Pratinjau</button>
+              <button type="button" class="tiny" onclick="exportSingleReportCSV('${k}')">⬇ CSV</button>
+              <button type="button" class="tiny" onclick="exportSingleReportXLS('${k}')">📊 XLS</button>
+            </div>
+          </div>
+        `;
+      }).join('')}
     </div>` : ''}
 
-    <div class="panel">
-      <div class="panel-head">
-        <div><h3>${appLang === 'en' ? 'Official Report Print Preview' : 'Pratinjau Dokumen Laporan Resmi (Siap Cetak / Save PDF)'}</h3><p>${appLang === 'en' ? 'Only the report document below will be printed when you click Print / Save PDF' : 'Hanya dokumen laporan di bawah ini yang akan dicetak saat tombol Cetak / Simpan PDF ditekan'}</p></div>
+    <div class="doc-preview-shell">
+      <div class="doc-preview-toolbar">
+        <div class="doc-preview-meta">
+          <b>${activeRep ? escapeHtml(activeRep.title) : (appLang === 'en' ? 'All Cooperative Reports Preview' : 'Pratinjau Seluruh Dokumen Laporan Resmi')}</b>
+          <span>• ${activeRep ? escapeHtml(activeRep.summary) : `${catKeys.length} kategori laporan siap cetak`}</span>
+        </div>
+        <div class="doc-preview-btns">
+          <button type="button" class="tiny ${previewDocKey === 'all' ? 'primary' : ''}" onclick="previewDocKey='all';render()">📑 Semua Laporan</button>
+          ${activeRep ? `
+            <button type="button" class="tiny" onclick="exportSingleReportCSV('${activeRep.key}')">⬇ CSV</button>
+            <button type="button" class="tiny" onclick="exportSingleReportXLS('${activeRep.key}')">📊 XLS</button>
+          ` : ''}
+          <button type="button" class="btn primary" style="padding:7px 12px;font-size:11px" onclick="printReportPreview()">🖨 Cetak / Simpan PDF</button>
+        </div>
       </div>
-      <div id="printableReportArea">${renderReportPreviewHTML(previewDocKey)}</div>
+      <div class="doc-preview-stage">
+        <div id="printableReportArea">${renderReportPreviewHTML(previewDocKey)}</div>
+      </div>
     </div>
   `;
 }
@@ -4968,7 +5024,7 @@ function reports() {
 function printReportPreview() {
   const area = document.getElementById('printableReportArea');
   if (!area) return window.print();
-  const win = window.open('', '_blank', 'width=960,height=720');
+  const win = window.open('', '_blank', 'width=1024,height=760');
   if (!win) return window.print();
   win.document.write(`<!DOCTYPE html>
   <html lang="id">
@@ -4977,21 +5033,30 @@ function printReportPreview() {
     <title>Cetak Laporan - ${escapeHtml(db.settings.name)}</title>
     <style>
       * { box-sizing: border-box; font-family: Inter, Arial, sans-serif; }
-      body { margin: 20px; color: #1f1b2e; background: #fff; }
-      .doc-sheet { border: 1px solid #d8d2ea; border-radius: 12px; padding: 20px; margin-bottom: 24px; page-break-after: always; }
+      body { margin: 18px; color: #1b1830; background: #fff; }
+      .doc-sheet { border: 1px solid #dcd6f2; border-radius: 12px; padding: 20px; margin-bottom: 24px; page-break-after: always; }
       .doc-sheet:last-child { page-break-after: auto; }
-      .doc-head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #1f1b2e; padding-bottom: 10px; margin-bottom: 14px; }
-      .doc-head h3 { margin: 0; font-size: 16px; }
-      .doc-head p { margin: 3px 0 0; font-size: 11px; color: #555; }
-      .doc-title { font-size: 15px; font-weight: 800; text-align: center; margin: 6px 0 2px; text-transform: uppercase; }
-      .doc-sub { font-size: 11px; color: #555; text-align: center; margin-bottom: 14px; }
-      table.doc-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 18px; }
-      table.doc-table th, table.doc-table td { border: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; }
-      table.doc-table th { background: #f1effa; font-weight: 700; }
-      .doc-sign { display: flex; justify-content: space-between; margin-top: 24px; text-align: center; font-size: 11px; }
-      .doc-sign > div { width: 30%; }
-      .doc-sign .line { margin-top: 44px; border-top: 1px solid #333; padding-top: 4px; font-weight: 700; }
-      @media print { body { margin: 0; } .doc-sheet { border: none; padding: 0; } }
+      .doc-letterhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; border-bottom: 2px solid #6d28d9; padding-bottom: 12px; margin-bottom: 14px; }
+      .doc-logo-box { width: 46px; height: 46px; border-radius: 10px; overflow: hidden; flex-shrink: 0; }
+      .doc-logo-box svg { width: 100%; height: 100%; display: block; }
+      .doc-org-tag { font-size: 9px; font-weight: 800; letter-spacing: .1em; color: #6d28d9; text-transform: uppercase; }
+      .doc-org-info h4 { margin: 2px 0 3px; font-size: 15px; font-weight: 800; color: #1b1830; }
+      .doc-org-info p { margin: 0; font-size: 10.5px; color: #555; line-height: 1.4; }
+      .doc-meta-box { text-align: right; font-size: 10.5px; color: #1b1830; line-height: 1.5; background: #faf8ff; border: 1px solid #e6e0fa; border-radius: 10px; padding: 8px 10px; }
+      .doc-title-bar { text-align: center; margin: 10px 0 14px; padding: 10px 12px; background: #f8f6ff; border-radius: 10px; border: 1px solid #e6e0fa; }
+      .doc-title-bar h2 { margin: 0; font-size: 14.5px; font-weight: 800; letter-spacing: .03em; color: #1b1830; }
+      .doc-title-bar p { margin: 3px 0 0; font-size: 10.5px; color: #555; }
+      table.doc-table { width: 100%; border-collapse: collapse; font-size: 10.5px; margin-bottom: 18px; }
+      table.doc-table th, table.doc-table td { border: 1px solid #dcd6f2; padding: 7px 9px; text-align: left; }
+      table.doc-table th { background: #6d28d9; color: #fff; font-weight: 700; border-color: #6d28d9; }
+      table.doc-table tr:nth-child(even) td { background: #faf9ff; }
+      table.doc-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .doc-sign-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 22px; text-align: center; font-size: 10.5px; color: #555; }
+      .doc-sign-line { margin-top: 46px; border-top: 1px solid #4b5563; padding-top: 5px; font-weight: 700; color: #1b1830; }
+      @media print {
+        body { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        .doc-sheet { border: none; padding: 0; }
+      }
     </style>
   </head>
   <body>${area.innerHTML}</body>
@@ -5302,7 +5367,7 @@ function documents() {
     <div class="panel">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>${appLang === 'en' ? 'Doc No.' : 'No. Dokumen'}</th><th>${t('lblDate')}</th><th>${appLang === 'en' ? 'Title & Proof Type' : 'Judul & Jenis Dokumen'}</th><th>${appLang === 'en' ? 'Member / Owner' : 'Anggota / Pemilik'}</th><th>${t('lblCategory')}</th><th>Bukti Foto</th><th>${t('lblStatus')}</th></tr></thead>
+          <thead><tr><th>${appLang === 'en' ? 'Doc No.' : 'No. Dokumen'}</th><th>${t('lblDate')}</th><th>${appLang === 'en' ? 'Title & Proof Type' : 'Judul & Jenis Dokumen'}</th><th>${appLang === 'en' ? 'Member / Owner' : 'Anggota / Pemilik'}</th><th>${t('lblCategory')}</th><th>Bukti Foto</th><th>${t('lblStatus')}</th>${canManageDocs ? `<th>${t('lblAction')}</th>` : ''}</tr></thead>
           <tbody>
             ${rows.length ? rows.map(d => `<tr>
               <td><b>${escapeHtml(d.number)}</b></td>
@@ -5312,7 +5377,8 @@ function documents() {
               <td>${escapeHtml(d.category)}</td>
               <td>${renderPhotoBadgeButton(`${d.number} - ${d.title}`, d.photos)}</td>
               <td><span class="status">${escapeHtml(d.status)}</span></td>
-            </tr>`).join('') : `<tr><td colspan="7" class="empty">${appLang === 'en' ? 'No documents archived yet.' : 'Belum ada arsip surat atau dokumen.'}</td></tr>`}
+              ${canManageDocs ? `<td><button type="button" class="tiny" onclick="deleteDocumentRecord('${jsSingleQuote(d.id)}')">${appLang === 'en' ? 'Delete' : 'Hapus'}</button></td>` : ''}
+            </tr>`).join('') : `<tr><td colspan="${canManageDocs ? 8 : 7}" class="empty">${appLang === 'en' ? 'No documents archived yet.' : 'Belum ada arsip surat atau dokumen.'}</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -5358,13 +5424,13 @@ function syncDocProofDropdown() {
   sel.innerHTML = list.map(tp => `<option value="${tp}">${tp}</option>`).join('');
 }
 
-function saveDoc() {
+async function saveDoc() {
   if (!validatePhotoProofCount()) return;
   const photos = [...(window._pendingPhotoProofs || [])];
   const docProofType = document.getElementById('dProofType')?.value || '';
   const titleVal = document.getElementById('dTitle').value.trim() || docProofType || 'Dokumen Koperasi';
   const obj = {
-    id: 'doc-' + Date.now(),
+    id: generateUuid(),
     number: document.getElementById('dNo').value.trim() || 'DOC',
     date: today(),
     title: titleVal,
@@ -5374,13 +5440,79 @@ function saveDoc() {
     photos,
     status: 'Terlampir'
   };
+
+  let sbSaved = false;
+  if (sb && !usingDemo) {
+    const payloadFull = {
+      id: obj.id,
+      doc_number: obj.number,
+      number: obj.number,
+      doc_date: obj.date,
+      date: obj.date,
+      title: obj.title,
+      owner: obj.owner,
+      member_name: obj.owner,
+      category: obj.category,
+      doc_proof_type: obj.docProofType,
+      photos: obj.photos,
+      status: obj.status
+    };
+    let { error: docErr } = await sb.from('documents').insert(payloadFull);
+    if (docErr && /column .* does not exist|Could not find the/i.test(docErr.message || '')) {
+      const retry = await sb.from('documents').insert({
+        id: obj.id,
+        number: obj.number,
+        date: obj.date,
+        title: obj.title,
+        owner: obj.owner,
+        category: obj.category,
+        doc_proof_type: obj.docProofType,
+        photos: obj.photos,
+        status: obj.status
+      });
+      docErr = retry.error;
+      if (docErr && /column .* does not exist|Could not find the/i.test(docErr.message || '')) {
+        const retryMin = await sb.from('documents').insert({
+          id: obj.id,
+          title: `${obj.number} - ${obj.title}`,
+          category: obj.category,
+          status: obj.status
+        });
+        docErr = retryMin.error;
+      }
+    }
+    if (!docErr) {
+      sbSaved = true;
+    } else {
+      console.warn('Gagal simpan documents ke Supabase:', docErr.message);
+    }
+  }
+
   db.documents.unshift(obj);
   saveLocal();
   pushRecordToEdgeSheets('INSERT', 'documents', obj);
   writeAudit('Arsip Dokumen', `${obj.number} - ${obj.title} (${photos.length} foto)`);
   closeModal();
   render();
-  toast(`Dokumen & ${photos.length} bukti foto berhasil disimpan.`);
+  toast(sbSaved
+    ? `Dokumen & ${photos.length} bukti foto tersimpan dan tersinkron ke Supabase!`
+    : `Dokumen & ${photos.length} bukti foto berhasil disimpan.`);
+}
+
+async function deleteDocumentRecord(id) {
+  if (!hasPerm('documents', ['Kelola Penuh', 'Kelola'])) {
+    return toast('Anda tidak memiliki izin menghapus arsip dokumen.');
+  }
+  const target = (db.documents || []).find(d => String(d.id) === String(id));
+  db.documents = (db.documents || []).filter(d => String(d.id) !== String(id));
+  saveLocal();
+  if (sb && !usingDemo && isValidUuid(id)) {
+    try { await sb.from('documents').delete().eq('id', id); } catch (_) {}
+  }
+  pushRecordToEdgeSheets('DELETE', 'documents', { id });
+  writeAudit('Hapus Dokumen', target ? `${target.number} - ${target.title}` : id);
+  render();
+  toast('Arsip dokumen berhasil dihapus.');
 }
 
 function renderRoleDashboardCustomizer(canEditRoleDash) {
@@ -6068,7 +6200,7 @@ async function clearOperationalData(mode) {
     db.approvals = [];
     db.documents = [];
     if (sb && !usingDemo) {
-      for (const tbl of ['shu_distributions', 'approvals']) {
+      for (const tbl of ['shu_distributions', 'approvals', 'documents']) {
         try { await sb.from(tbl).delete().neq('id', '00000000-0000-0000-0000-000000000000'); } catch (_) {}
       }
     }
