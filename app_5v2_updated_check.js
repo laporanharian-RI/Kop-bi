@@ -332,15 +332,17 @@ function setupShortcutIcons() {
 const money = n => new Intl.NumberFormat('id-ID', {style:'currency', currency:'IDR', maximumFractionDigits:0}).format(Number(n)||0);
 const today = () => new Date().toISOString().slice(0,10);
 
-function normalizeRole(roleRaw) {
-  const r = String(roleRaw || '').trim().toLowerCase();
-  if (r === 'super admin' || r === 'super_admin' || r === 'superadmin') return 'Super Admin';
-  if (r === 'ketua' || r === 'ketua koperasi') return 'Ketua';
-  if (r === 'admin') return 'Admin';
-  if (r === 'sekretaris' || r === 'sekertaris') return 'Sekretaris';
-  if (r === 'bendahara') return 'Bendahara';
-  return 'Anggota';
+function normalizeRole(role) {
+  const clean = String(role || '').trim().toLowerCase();
+  if (clean === 'super admin' || clean === 'superadmin') return 'Super Admin';
+  if (clean === 'ketua') return 'Ketua';
+  if (clean === 'sekretaris' || clean === 'sekertaris') return 'Sekretaris';
+  if (clean === 'bendahara') return 'Bendahara';
+  if (clean === 'admin') return 'Admin';
+  if (clean === 'anggota' || clean === 'member') return 'Anggota';
+  return role || 'Anggota';
 }
+
 
 const ALL_PAGES = ['dashboard','members','savings','loans','installments','cash','shu','neraca','phu','reports','approvals','documents','settings','notifications'];
 
@@ -5390,42 +5392,109 @@ async function decideApproval(id, decision) {
   render();
   toast(`Pengajuan telah ${decision.toLowerCase()} & disinkronkan ke semua perangkat.`);
 }
+async function syncDocumentsNow() {
+  if (!sb || usingDemo) {
+    render();
+    toast('Mode demo / lokal aktif.');
+    return;
+  }
+  try {
+    const { data, error } = await sb
+      .from('documents')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      toast('Gagal memuat dokumen dari Supabase: ' + error.message);
+      return;
+    }
+
+    const localMap = new Map((db.documents || []).map(x => [String(x.id), x]));
+    db.documents = (data || []).map(r => {
+      const loc = localMap.get(String(r.id)) || {};
+      let parsedPhotos = [];
+      if (Array.isArray(r.photos)) {
+        parsedPhotos = r.photos;
+      } else if (typeof r.photos === 'string' && r.photos.trim()) {
+        try { parsedPhotos = JSON.parse(r.photos); } catch (_) { parsedPhotos = []; }
+      }
+      return {
+        id: r.id,
+        refId: r.ref_id || loc.refId || '',
+        number: r.doc_number || r.number || r.document_no || loc.number || 'DOC',
+        date: r.doc_date || r.date || (r.created_at ? String(r.created_at).slice(0, 10) : today()),
+        title: r.title || r.doc_title || loc.title || 'Dokumen Koperasi',
+        owner: mapLegacyMemberName(r.owner || r.member_name || r.owner_name || loc.owner || 'Umum / Organisasi'),
+        category: r.category || loc.category || 'Organisasi',
+        docProofType: r.doc_proof_type || r.proof_type || loc.docProofType || r.title || '-',
+        photos: parsedPhotos.length ? parsedPhotos : (loc.photos || []),
+        status: r.status || loc.status || 'Terlampir'
+      };
+    });
+    saveLocal();
+    render();
+    toast(`Berhasil sinkron ${db.documents.length} dokumen.`);
+  } catch (err) {
+    toast('Terjadi kesalahan saat sinkron dokumen.');
+  }
+}
 
 function documents() {
   const u = getActiveUser();
   const role = normalizeRole(u.role);
   const isMember = role === 'Anggota';
   const canManageDocs = ['Super Admin', 'Ketua', 'Sekretaris', 'Admin'].includes(role) || hasPerm('documents', ['Kelola Penuh', 'Kelola']);
+
+  const allDocs = Array.isArray(db.documents) ? db.documents : [];
   const rows = isMember
-    ? (db.documents || []).filter(d => normKey(d.owner) === normKey(u.fullName))
-    : (db.documents || []);
+    ? allDocs.filter(d => normKey(d.owner) === normKey(u.fullName) || normKey(d.owner) === normKey(u.username))
+    : allDocs;
 
   return `
     <div class="section-head">
       <div>
         <h2>${isMember ? (appLang === 'en' ? 'My Personal Documents' : 'Dokumen Pribadi Saya') : t('navDocuments')}</h2>
-        <p>${appLang === 'en' ? 'Cooperative letters, certificates & uploaded photo proofs' : 'Arsip seluruh surat resmi koperasi, bukti transaksi, dan lampiran bukti foto'} (${role})</p>
+        <p>${appLang === 'en' ? 'Cooperative letters, certificates & uploaded photo proofs' : 'Arsip surat resmi koperasi, bukti transaksi, dan lampiran bukti foto'} (${escapeHtml(role)})</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button type="button" class="btn" onclick="manualRefreshAll(true)">↻ Sinkronkan Arsip</button>
+        <button type="button" class="btn" onclick="syncDocumentsNow()">↻ Muat Ulang Dokumen</button>
         ${canManageDocs ? `<button type="button" class="btn primary" onclick="docModal()">${appLang === 'en' ? '+ Add Document / Photo Proof' : '+ Buat Surat / Unggah Bukti Foto'}</button>` : ''}
       </div>
     </div>
     <div class="panel">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>${appLang === 'en' ? 'Doc No.' : 'No. Dokumen'}</th><th>${t('lblDate')}</th><th>${appLang === 'en' ? 'Title & Proof Type' : 'Judul & Jenis Dokumen'}</th><th>${appLang === 'en' ? 'Member / Owner' : 'Anggota / Pemilik'}</th><th>${t('lblCategory')}</th><th>Bukti Foto</th><th>${t('lblStatus')}</th>${canManageDocs ? `<th>${t('lblAction')}</th>` : ''}</tr></thead>
+          <thead>
+            <tr>
+              <th>${appLang === 'en' ? 'Doc No.' : 'No. Dokumen'}</th>
+              <th>${t('lblDate')}</th>
+              <th>${appLang === 'en' ? 'Title & Proof Type' : 'Judul & Jenis Dokumen'}</th>
+              <th>${appLang === 'en' ? 'Member / Owner' : 'Anggota / Pemilik'}</th>
+              <th>${t('lblCategory')}</th>
+              <th>Bukti Foto</th>
+              <th>${t('lblStatus')}</th>
+              ${canManageDocs ? `<th>${t('lblAction')}</th>` : ''}
+            </tr>
+          </thead>
           <tbody>
-            ${rows.length ? rows.map(d => `<tr>
-              <td><b>${escapeHtml(d.number)}</b></td>
-              <td>${d.date}</td>
-              <td><b>${escapeHtml(d.title)}</b><span class="sub">${escapeHtml(d.docProofType || '-')}</span></td>
-              <td>${escapeHtml(d.owner)}</td>
-              <td>${escapeHtml(d.category)}</td>
-              <td>${renderPhotoBadgeButton(`${d.number} - ${d.title}`, d.photos)}</td>
-              <td><span class="status">${escapeHtml(d.status)}</span></td>
-              ${canManageDocs ? `<td><button type="button" class="tiny" onclick="deleteDocumentRecord('${jsSingleQuote(d.id)}')">${appLang === 'en' ? 'Delete' : 'Hapus'}</button></td>` : ''}
-            </tr>`).join('') : `<tr><td colspan="${canManageDocs ? 8 : 7}" class="empty">${appLang === 'en' ? 'No documents archived yet.' : 'Belum ada arsip surat atau dokumen.'}</td></tr>`}
+            ${rows.length ? rows.map(d => `
+              <tr>
+                <td><b>${escapeHtml(d.number || '-')}</b></td>
+                <td>${escapeHtml(d.date || '-')}</td>
+                <td><b>${escapeHtml(d.title || '-')}</b><span class="sub">${escapeHtml(d.docProofType || '-')}</span></td>
+                <td>${escapeHtml(d.owner || 'Umum / Organisasi')}</td>
+                <td>${escapeHtml(d.category || 'Organisasi')}</td>
+                <td>${renderPhotoBadgeButton(`${d.number || ''} - ${d.title || ''}`, d.photos)}</td>
+                <td><span class="status">${escapeHtml(d.status || 'Terlampir')}</span></td>
+                ${canManageDocs ? `<td><button type="button" class="tiny" onclick="deleteDocumentRecord('${jsSingleQuote(d.id)}')">${appLang === 'en' ? 'Delete' : 'Hapus'}</button></td>` : ''}
+              </tr>
+            `).join('') : `
+              <tr>
+                <td colspan="${canManageDocs ? 8 : 7}" class="empty">
+                  ${appLang === 'en' ? 'No documents archived yet.' : 'Belum ada arsip surat atau dokumen.'}
+                </td>
+              </tr>
+            `}
           </tbody>
         </table>
       </div>
