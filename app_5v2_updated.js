@@ -601,7 +601,8 @@ function jsSingleQuote(str) {
   return String(str ?? '')
     .replace(/\/g, '\\')
     .replace(/'/g, "\'")
-    .replace(//g, '\r')
+    .replace(/
+/g, '\r')
     .replace(/
 /g, '\n');
 }
@@ -4962,8 +4963,7 @@ function printReportPreview() {
 }
 
 function downloadCSV(filename, rows) {
-  const csv = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('
-');
+  const csv = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
   const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
