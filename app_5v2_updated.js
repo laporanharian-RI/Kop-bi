@@ -5811,9 +5811,32 @@ async function saveNewUserBySuperAdmin() {
       if (res.ok && res.data?.user?.id) {
         createdId = res.data.user.id;
         authSynced = true;
+        profilesSynced = true;
       }
     } catch (err) {
-      console.warn('Edge create-user fallback ke auth.signUp & profiles:', err.message);
+      console.warn('Edge create-user belum aktif/gagal, mencoba RPC / auth.signUp:', err.message);
+    }
+
+    if (!authSynced) {
+      try {
+        const { data: rpcRes, error: rpcErr } = await sb.rpc('register_coop_account', {
+          p_id: createdId,
+          p_member_id: memberNo,
+          p_email: email,
+          p_password: password,
+          p_full_name: fullName,
+          p_role: role,
+          p_status: 'AKTIF'
+        });
+        if (!rpcErr && rpcRes && rpcRes.ok) {
+          if (rpcRes.auth_user_id) createdId = rpcRes.auth_user_id;
+          authSynced = true;
+          profilesSynced = true;
+        }
+      } catch (_) {}
+    }
+
+    if (!authSynced) {
       try {
         const { data: signUpData, error: signUpErr } = await sb.auth.signUp({
           email,
@@ -5829,6 +5852,8 @@ async function saveNewUserBySuperAdmin() {
         if (!signUpErr && signUpData && signUpData.user && signUpData.user.id) {
           createdId = signUpData.user.id;
           authSynced = true;
+        } else if (signUpErr) {
+          toast('Catatan Auth: ' + signUpErr.message);
         }
       } catch (_) {}
     }
@@ -5854,14 +5879,14 @@ async function saveNewUserBySuperAdmin() {
     password,
     role,
     status: 'Aktif',
-    isRemote: !usingDemo
+    isRemote: authSynced || profilesSynced
   });
   saveLocal();
   triggerAutoSheetSync('create_user', { id: createdId, memberNo, fullName, email, role });
   writeAudit('Tambah Akun', `${fullName} (${email}) sebagai ${role}`);
   closeModal();
   render();
-  toast(`Akun ${fullName} (${role}) berhasil dibuat.`);
+  toast(authSynced ? `Akun ${fullName} (${role}) berhasil dibuat & masuk Auth!` : `Akun ${fullName} (${role}) tersimpan lokal (cek deploy Edge Function create-user).`);
 }
 
 async function changeUserRoleBySuperAdmin(userId, newRoleRaw) {
