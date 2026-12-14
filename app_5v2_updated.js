@@ -1,12 +1,12 @@
 /**
- * Koperasi Bumi Impact - app_5v2_update.js (Lengkap: Core + SHU + Laporan & Ekspor CSV/XLS/PDF)
+ * Koperasi Bumi Impact - app_5v2_update_4.js (Lengkap: Core + SHU + Laporan & Ekspor CSV/XLS/PDF)
  * Terintegrasi dengan Supabase, Google Apps Script (Two-Way Sync), RBAC 5 Peran, & ID KPR-001
  */
 
 (function (global) {
   "use strict";
 
-  const APP_VERSION = "5v2-update";
+  const APP_VERSION = "5v2-update-4";
 
   // ============================================================================
   // 1. STATE UTAMA & KONFIGURASI DEFAULT
