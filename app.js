@@ -5428,9 +5428,11 @@ function settings() {
                 <td><b>${escapeHtml(r.identifier)}</b></td>
                 <td><b>${escapeHtml(r.fullName)}</b> <span class="sub">(${escapeHtml(r.role || 'Pengurus/Anggota')})</span></td>
                 <td>${escapeHtml(r.note || '-')}</td>
-                <td><button type="button" class="btn primary" style="padding:6px 10px;font-size:11px" onclick="${targetUsr ? `openAdminResetUserModal('${targetUsr.id}')` : `openPasswordResetDirect('${escapeHtml(r.identifier || '')}', '${escapeHtml(r.id || '')}')`}">🔑 Ganti Password Baru</button></td>
-              </tr>`;
-            }).join('')}
+                <td><button type="button" class="btn primary" style="padding:6px 10px;font-size:11px" onclick="${
+  targetUsr
+    ? `openAdminResetUserModal('${escapeHtml(targetUsr.id)}')`
+    : `openPasswordResetDirect('${escapeHtml(r.identifier || '')}', '${escapeHtml(r.id || '')}')`
+}">🔑 Ganti Password Baru</button></td>
           </tbody>
         </table>
       </div>
