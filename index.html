@@ -491,7 +491,7 @@ td b{font-size:10.5px}
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="app_5v2_updated.js?v=20261214-6"></script>
+<script src="app_5v2_updated.js?v=20261214-3"></script>
 <script>
 if ("serviceWorker" in navigator) {
   let swRefreshing = false;
@@ -502,10 +502,12 @@ if ("serviceWorker" in navigator) {
     }
   });
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js?v=20261214-6", { updateViaCache: "none" }).then(reg => {
+    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then(reg => {
       if (reg.waiting) reg.waiting.postMessage("SKIP_WAITING");
       reg.update().catch(() => {});
     }).catch(() => {});
   });
 }
 </script>
+</body>
+</html>

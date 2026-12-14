@@ -1,9 +1,6 @@
-const CACHE_NAME = 'kbi-shell-v5';
+const CACHE_NAME = 'kbi-shell-v4';
 const APP_SHELL = [
-  './',
-  './index.html',
   './manifest.json',
-  './icon.svg',
   './app_5v2_updated.js'
 ];
 
@@ -18,42 +15,9 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(
-      keys
-        .filter(key => key.startsWith('kbi-shell-') && key !== CACHE_NAME)
-        .map(key => caches.delete(key))
-    );
+    await Promise.all(keys.filter(key => key.startsWith('kbi-shell-') && key !== CACHE_NAME).map(key => caches.delete(key)));
     await self.clients.claim();
   })());
-});
-
-self.addEventListener('fetch', event => {
-  const req = event.request;
-  if (req.method !== 'GET') return;
-
-  const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
-
-  if (
-    req.mode === 'navigate' ||
-    url.pathname.endsWith('.html') ||
-    url.pathname.endsWith('.js') ||
-    url.pathname.endsWith('.json')
-  ) {
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE_NAME);
-      try {
-        const fresh = await fetch(req, { cache: 'no-store' });
-        if (fresh && fresh.ok) {
-          cache.put(req, fresh.clone()).catch(() => {});
-        }
-        return fresh;
-      } catch (_) {
-        const cached = await cache.match(req, { ignoreSearch: true });
-        return cached || caches.match('./index.html', { ignoreSearch: true });
-      }
-    })());
-  }
 });
 
 self.addEventListener('push', event => {
