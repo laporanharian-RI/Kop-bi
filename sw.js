@@ -1,5 +1,5 @@
 // KOPERASI BUMI IMPACT — Service Worker (Zero-Stale Cache & Role Web Push)
-const SW_VERSION = "kbi-sw-2026-12-14-v4";
+const SW_VERSION = "kbi-sw-2026-12-14-v5";
 const STATIC_CACHE = "kbi-static-" + SW_VERSION;
 const CORE_ASSETS = [
   "./",

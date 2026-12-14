@@ -440,7 +440,7 @@ td b{font-size:10.5px}
       <p class="sub-login">Maksimal 3 kali percobaan sandi untuk menjaga keamanan akun.</p>
       <div class="login-error" id="loginError">Email atau password tidak sesuai.</div>
 
-      <form id="loginForm" action="javascript:void(0)" onsubmit="if(typeof window.handleLogin==='function'){window.handleLogin(event);}else{var e=document.getElementById('loginError');if(e){e.textContent='Skrip sistem belum termuat. Muat ulang halaman.';e.style.display='block';}}return false;">
+      <form id="loginForm" action="javascript:void(0)" onsubmit="if(typeof window.handleLogin==='function'){window.handleLogin(event);}else if(window.__kbiScriptLoadFailed){var e=document.getElementById('loginError');if(e){e.textContent='Skrip sistem belum termuat. Muat ulang halaman.';e.style.display='block';}}else{var e=document.getElementById('loginError');if(e){e.textContent='Sedang memuat skrip sistem, silakan coba tekan Masuk lagi.';e.style.display='block';}}return false;">
         <div class="field" style="margin-bottom:12px">
           <label for="loginIdentifier">Email / ID Anggota</label>
           <input id="loginIdentifier" type="text" placeholder="Masukkan email atau ID Anda" required autocomplete="username">
@@ -536,7 +536,7 @@ td b{font-size:10.5px}
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="app_5v2_updated_check_2.js?v=20261214-4"></script>
+<script src="app_5v2_updated_check_2.js?v=20261214-5" onerror="window.__kbiScriptLoadFailed=true"></script>
 <script>
 if ("serviceWorker" in navigator) {
   let swRefreshing = false;
