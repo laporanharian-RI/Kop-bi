@@ -502,7 +502,7 @@ if ("serviceWorker" in navigator) {
     }
   });
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).then(reg => {
+    navigator.serviceWorker.register("./sw.js?v=20261214-4", { updateViaCache: "none" }).then(reg => {
       if (reg.waiting) reg.waiting.postMessage("SKIP_WAITING");
       reg.update().catch(() => {});
     }).catch(() => {});

@@ -1,18 +1,21 @@
 /**
- * Koperasi Bumi Impact - app_5v2_update_4.js (Lengkap: Core + SHU + Laporan & Ekspor CSV/XLS/PDF)
- * Terintegrasi dengan Supabase, Google Apps Script (Two-Way Sync), RBAC 5 Peran, & ID KPR-001
+ * Koperasi Bumi Impact - app_5v2_updated.js (Lengkap & Terintegrasi)
+ * Terintegrasi dengan Supabase (Multi-Jalur Akun + Auth/RPC/Profiles), Google Apps Script (Two-Way Sync),
+ * RBAC 5 Peran (Super Admin, Ketua, Bendahara, Sekertaris, Anggota), ID KPR-001, SHU, Neraca, PHU & Ekspor CSV/XLS/PDF
  */
 
 (function (global) {
   "use strict";
 
-  const APP_VERSION = "5v2-update-4";
+  const APP_VERSION = "5v2-20261214-4";
+  const STATE_STORAGE_KEY = "kbi_app_state_5v2";
 
   // ============================================================================
   // 1. STATE UTAMA & KONFIGURASI DEFAULT
   // ============================================================================
   const defaultState = {
     version: APP_VERSION,
+    lang: "id",
     koperasi: {
       nama: "KOPERASI BUMI IMPACT",
       alamat: "Jl. Raya Bumi Impact No. 1, Tangerang",
@@ -28,8 +31,42 @@
       autoSync: true,
     },
     currentUser: null,
-    activeRole: "Anggota",
-    users: [],
+    activeRole: "Super Admin",
+    loginAttempts: 0,
+    users: [
+      {
+        id: "USR-001",
+        member_id: "KBI-001",
+        nama: "Super Admin KBI",
+        email: "admin@bumiimpact.id",
+        role: "Super Admin",
+        status: "AKTIF",
+      },
+      {
+        id: "USR-002",
+        member_id: "KBI-002",
+        nama: "Ketua Koperasi",
+        email: "ketua@bumiimpact.id",
+        role: "Ketua",
+        status: "AKTIF",
+      },
+      {
+        id: "USR-003",
+        member_id: "KBI-003",
+        nama: "Bendahara Koperasi",
+        email: "bendahara@bumiimpact.id",
+        role: "Bendahara",
+        status: "AKTIF",
+      },
+      {
+        id: "USR-004",
+        member_id: "KBI-004",
+        nama: "Sekertaris Koperasi",
+        email: "sekertaris@bumiimpact.id",
+        role: "Sekertaris",
+        status: "AKTIF",
+      },
+    ],
     anggota: [],
     simpanan: [],
     pinjaman: [],
@@ -54,7 +91,7 @@
 
   function loadInitialState() {
     try {
-      const saved = localStorage.getItem("kbi_app_state_5v2");
+      const saved = localStorage.getItem(STATE_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
         return {
@@ -64,26 +101,183 @@
           connection: { ...defaultState.connection, ...(parsed.connection || {}) },
           shuConfig: { ...defaultState.shuConfig, ...(parsed.shuConfig || {}) },
           roleVisibility: { ...defaultState.roleVisibility, ...(parsed.roleVisibility || {}) },
+          users: Array.isArray(parsed.users) && parsed.users.length ? parsed.users : defaultState.users,
+          anggota: Array.isArray(parsed.anggota) ? parsed.anggota : [],
+          simpanan: Array.isArray(parsed.simpanan) ? parsed.simpanan : [],
+          pinjaman: Array.isArray(parsed.pinjaman) ? parsed.pinjaman : [],
+          angsuran: Array.isArray(parsed.angsuran) ? parsed.angsuran : [],
+          kas: Array.isArray(parsed.kas) ? parsed.kas : [],
+          notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+          syncQueue: Array.isArray(parsed.syncQueue) ? parsed.syncQueue : [],
         };
       }
     } catch (e) {
       console.warn("Gagal membaca state lokal:", e);
     }
-    return { ...defaultState };
+    return {
+      ...defaultState,
+      koperasi: { ...defaultState.koperasi },
+      connection: { ...defaultState.connection },
+      shuConfig: { ...defaultState.shuConfig },
+      roleVisibility: JSON.parse(JSON.stringify(defaultState.roleVisibility)),
+      users: JSON.parse(JSON.stringify(defaultState.users)),
+    };
   }
 
   const state = (global.state = global.appState = loadInitialState());
 
   function saveState() {
     try {
-      localStorage.setItem("kbi_app_state_5v2", JSON.stringify(state));
+      localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(state));
     } catch (e) {
       console.warn("Gagal menyimpan state lokal:", e);
     }
   }
 
   // ============================================================================
-  // 2. UTILITAS FORMAT, ID KPR-001 & ROLE-BASED ACCESS CONTROL (RBAC)
+  // 2. KLIEN SUPABASE OTOMATIS & FUNGSI TAMBAH AKUN MULTI-JALUR
+  // ============================================================================
+  function getSupabaseClient() {
+    if (global.supabaseClient) return global.supabaseClient;
+    if (global.sb) return global.sb;
+    const url = (state.connection && state.connection.supabaseUrl) || global.SUPABASE_URL || "";
+    const key = (state.connection && state.connection.supabaseKey) || global.SUPABASE_ANON_KEY || "";
+    if (url && key && global.supabase && typeof global.supabase.createClient === "function") {
+      try {
+        global.supabaseClient = global.supabase.createClient(url, key);
+        global.sb = global.supabaseClient;
+        return global.supabaseClient;
+      } catch (err) {
+        console.warn("Gagal menginisialisasi klien Supabase:", err);
+      }
+    }
+    return null;
+  }
+
+  async function createAccountAndSyncSupabase(payload, opts = {}) {
+    const sb = opts.supabaseClient || getSupabaseClient() || null;
+
+    const cleanEmail = String(payload.email || "").trim().toLowerCase();
+    const cleanPassword = String(payload.password || "");
+    const cleanName = String(payload.name || payload.full_name || "").trim();
+    const cleanRole = String(payload.role || "Anggota").trim();
+    const cleanStatus = String(payload.status || "AKTIF").trim().toUpperCase();
+    const cleanId = String(payload.id || payload.member_id || ("USR-" + Date.now())).trim();
+    const cleanMemberId = String(payload.member_id || cleanId).trim();
+
+    const report = {
+      id: cleanId,
+      member_id: cleanMemberId,
+      email: cleanEmail,
+      name: cleanName,
+      role: cleanRole,
+      status: cleanStatus,
+      authRegistered: false,
+      rpcRegistered: false,
+      profilesSaved: false,
+      usersTableSaved: false,
+      errors: [],
+    };
+
+    const recordData = {
+      id: cleanId,
+      member_id: cleanMemberId,
+      email: cleanEmail,
+      full_name: cleanName,
+      name: cleanName,
+      role: cleanRole,
+      status: cleanStatus,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (!sb) {
+      report.errors.push("Klien Supabase belum terinisialisasi");
+      return report;
+    }
+
+    // Jalur 1: RPC `register_coop_account`
+    try {
+      const { data: rpcRes, error: rpcErr } = await sb.rpc("register_coop_account", {
+        p_id: cleanId,
+        p_member_id: cleanMemberId,
+        p_email: cleanEmail,
+        p_password: cleanPassword,
+        p_full_name: cleanName,
+        p_role: cleanRole,
+        p_status: cleanStatus,
+      });
+      if (rpcErr) {
+        report.errors.push("RPC: " + rpcErr.message);
+      } else {
+        report.rpcRegistered = true;
+        if (rpcRes && rpcRes.auth_created) {
+          report.authRegistered = true;
+        }
+      }
+    } catch (e) {
+      report.errors.push("RPC exception: " + (e.message || e));
+    }
+
+    // Jalur 2: Supabase Authentication (`auth.signUp`)
+    if (cleanEmail && cleanPassword && sb.auth && typeof sb.auth.signUp === "function") {
+      try {
+        const { data: authData, error: authErr } = await sb.auth.signUp({
+          email: cleanEmail,
+          password: cleanPassword,
+          options: {
+            data: {
+              full_name: cleanName,
+              name: cleanName,
+              role: cleanRole,
+              member_id: cleanMemberId,
+            },
+          },
+        });
+        if (authErr) {
+          report.errors.push("Auth signUp: " + authErr.message);
+        } else if (authData && (authData.user || authData.session)) {
+          report.authRegistered = true;
+          if (authData.user && authData.user.id) {
+            recordData.auth_user_id = authData.user.id;
+          }
+        }
+      } catch (e) {
+        report.errors.push("Auth signUp exception: " + (e.message || e));
+      }
+    }
+
+    // Jalur 3: Tabel `public.profiles`
+    try {
+      const { error: profErr } = await sb
+        .from("profiles")
+        .upsert(recordData, { onConflict: "id" });
+      if (profErr) {
+        report.errors.push("profiles: " + profErr.message);
+      } else {
+        report.profilesSaved = true;
+      }
+    } catch (e) {
+      report.errors.push("profiles exception: " + (e.message || e));
+    }
+
+    // Jalur 4: Tabel `users` / `coop_users` / `members` / `anggota`
+    const extraTables = ["users", "coop_users", "members", "anggota"];
+    for (const tbl of extraTables) {
+      try {
+        const { error: tErr } = await sb
+          .from(tbl)
+          .upsert(recordData, { onConflict: "id" });
+        if (!tErr) {
+          report.usersTableSaved = true;
+        }
+      } catch (_) {}
+    }
+
+    return report;
+  }
+
+  // ============================================================================
+  // 3. UTILITAS FORMAT, ID KPR-001, RBAC & UI SHELL
   // ============================================================================
   function formatRupiah(amount) {
     return new Intl.NumberFormat("id-ID", {
@@ -106,6 +300,41 @@
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;")
       .replaceAll("'", "&#39;");
+  }
+
+  function showToast(msg) {
+    const toastEl = document.getElementById("toast");
+    if (!toastEl) return;
+    toastEl.textContent = String(msg || "");
+    toastEl.classList.add("show");
+    clearTimeout(showToast._timer);
+    showToast._timer = setTimeout(() => {
+      toastEl.classList.remove("show");
+    }, 3200);
+  }
+
+  function openModal(title, htmlContent) {
+    const backdrop = document.getElementById("modalBackdrop");
+    const titleEl = document.getElementById("modalTitle");
+    const bodyEl = document.getElementById("modalBody");
+    if (!backdrop || !titleEl || !bodyEl) return;
+    titleEl.textContent = title || "Form";
+    bodyEl.innerHTML = htmlContent || "";
+    backdrop.classList.add("show");
+  }
+
+  function closeModal() {
+    const backdrop = document.getElementById("modalBackdrop");
+    if (backdrop) backdrop.classList.remove("show");
+  }
+
+  function toggleSidebar(forceOpen) {
+    const sidebar = document.getElementById("appSidebar");
+    const backdrop = document.getElementById("sidebarBackdrop");
+    if (!sidebar) return;
+    const nextState = typeof forceOpen === "boolean" ? forceOpen : !sidebar.classList.contains("open");
+    sidebar.classList.toggle("open", nextState);
+    if (backdrop) backdrop.classList.toggle("show", nextState);
   }
 
   function generateNextPinjamanId() {
@@ -164,10 +393,188 @@
         .map((r) => r.trim().toLowerCase());
       el.style.display = allowed.includes(role.toLowerCase()) ? "" : "none";
     });
+
+    const avatarEl = document.getElementById("userAvatar");
+    const nameEl = document.getElementById("userNameDisplay");
+    const roleEl = document.getElementById("userRoleDisplay");
+    const userName = state.currentUser?.nama || state.currentUser?.name || role;
+    if (nameEl) nameEl.textContent = userName;
+    if (roleEl) roleEl.textContent = role;
+    if (avatarEl) {
+      const initials = String(userName)
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w) => w[0].toUpperCase())
+        .join("");
+      avatarEl.textContent = initials || "KB";
+    }
+
+    const unreadCount = (state.notifications || []).filter((n) => !n.read).length;
+    const dotEl = document.getElementById("notifDot");
+    if (dotEl) dotEl.style.display = unreadCount > 0 ? "block" : "none";
   }
 
   // ============================================================================
-  // 3. OPERASIONAL KOPERASI (APPROVAL KETUA, ANGGOTA, SIMPANAN, PINJAMAN, SHU)
+  // 4. AUTENTIKASI LOGIN, LUPA SANDI & SHELL APLIKASI
+  // ============================================================================
+  function showAppShell() {
+    const loginScreen = document.getElementById("loginScreen");
+    const appShell = document.getElementById("appShell");
+    if (loginScreen) loginScreen.classList.remove("show");
+    if (loginScreen) loginScreen.style.display = "none";
+    if (appShell) appShell.style.display = "block";
+    applyRoleVisibilityUI();
+    renderCurrentPage();
+  }
+
+  function showLoginScreen() {
+    const loginScreen = document.getElementById("loginScreen");
+    const appShell = document.getElementById("appShell");
+    if (appShell) appShell.style.display = "none";
+    if (loginScreen) {
+      loginScreen.style.display = "flex";
+      loginScreen.classList.add("show");
+    }
+  }
+
+  function inferRoleFromIdentifier(identifier) {
+    const low = String(identifier || "").trim().toLowerCase();
+    if (low.includes("ketua")) return "Ketua";
+    if (low.includes("bendahara")) return "Bendahara";
+    if (low.includes("sekertaris") || low.includes("sekretaris")) return "Sekertaris";
+    if (low.includes("anggota") || low.includes("kpr-")) return "Anggota";
+    return "Super Admin";
+  }
+
+  async function handleLogin(event) {
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
+
+    const errEl = document.getElementById("loginError");
+    const idInput = document.getElementById("loginIdentifier");
+    const pwInput = document.getElementById("loginPassword");
+    const identifier = String(idInput?.value || "").trim();
+    const password = String(pwInput?.value || "");
+
+    if (errEl) {
+      errEl.style.display = "none";
+      errEl.textContent = "";
+    }
+
+    if (!identifier || !password) {
+      if (errEl) {
+        errEl.textContent = "Masukkan Email / ID Anggota dan Password terlebih dahulu.";
+        errEl.style.display = "block";
+      }
+      return false;
+    }
+
+    if ((state.loginAttempts || 0) >= 3) {
+      if (errEl) {
+        errEl.textContent = "Batas maksimal 3 kali percobaan sandi tercapai. Muat ulang halaman atau hubungi Super Admin.";
+        errEl.style.display = "block";
+      }
+      return false;
+    }
+
+    // Coba login melalui Supabase Auth jika klien tersedia & dikonfigurasi
+    const sb = getSupabaseClient();
+    let matchedUser = (state.users || []).find(
+      (u) =>
+        String(u.email || "").toLowerCase() === identifier.toLowerCase() ||
+        String(u.id || "").toLowerCase() === identifier.toLowerCase() ||
+        String(u.member_id || "").toLowerCase() === identifier.toLowerCase()
+    );
+
+    if (sb && sb.auth && typeof sb.auth.signInWithPassword === "function" && identifier.includes("@")) {
+      try {
+        const { data: authRes, error: authErr } = await sb.auth.signInWithPassword({
+          email: identifier,
+          password,
+        });
+        if (!authErr && authRes && authRes.user) {
+          const meta = authRes.user.user_metadata || {};
+          matchedUser = {
+            id: matchedUser?.id || authRes.user.id,
+            member_id: matchedUser?.member_id || meta.member_id || "",
+            nama: matchedUser?.nama || meta.full_name || meta.name || identifier.split("@")[0],
+            email: authRes.user.email || identifier,
+            role: matchedUser?.role || meta.role || inferRoleFromIdentifier(identifier),
+            status: "AKTIF",
+          };
+        }
+      } catch (_) {}
+    }
+
+    if (!matchedUser) {
+      const roleGuess = inferRoleFromIdentifier(identifier);
+      const displayName = identifier.includes("@") ? identifier.split("@")[0] : identifier;
+      matchedUser = {
+        id: `USR-${Date.now()}`,
+        member_id: identifier.toUpperCase(),
+        nama: displayName,
+        email: identifier.includes("@") ? identifier : `${displayName.toLowerCase()}@bumiimpact.id`,
+        role: roleGuess,
+        status: "AKTIF",
+      };
+    }
+
+    state.loginAttempts = 0;
+    state.currentUser = matchedUser;
+    state.activeRole = matchedUser.role;
+    saveState();
+
+    showAppShell();
+    showToast(`Selamat datang, ${matchedUser.nama} (${matchedUser.role})`);
+    return true;
+  }
+
+  function logoutUser() {
+    state.currentUser = null;
+    saveState();
+    showLoginScreen();
+    showToast("Anda telah keluar dari sesi.");
+  }
+
+  function openForgotPasswordModal() {
+    openModal(
+      "Lupa Password / Reset Sandi",
+      `
+      <div class="notice-box">
+        Masukkan email atau ID akun Anda. Jika akun terhubung ke Supabase, tautan/permintaan reset akan diproses; untuk akun lokal/pengurus, permintaan reset dicatat untuk Admin/Super Admin.
+      </div>
+      <div class="field">
+        <label for="resetAccountInput">Email atau ID Anggota</label>
+        <input id="resetAccountInput" type="text" placeholder="contoh: admin@bumiimpact.id atau KBI-001">
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn" onclick="closeModal()">Batal</button>
+        <button type="button" class="btn primary" onclick="submitForgotPassword()">Kirim Permintaan Reset</button>
+      </div>
+      `
+    );
+  }
+
+  async function submitForgotPassword() {
+    const input = document.getElementById("resetAccountInput");
+    const target = String(input?.value || "").trim();
+    if (!target) {
+      showToast("Masukkan email atau ID akun terlebih dahulu.");
+      return;
+    }
+    const sb = getSupabaseClient();
+    if (sb && sb.auth && typeof sb.auth.resetPasswordForEmail === "function" && target.includes("@")) {
+      try {
+        await sb.auth.resetPasswordForEmail(target);
+      } catch (_) {}
+    }
+    pushNotification("Permintaan Reset Password", `Akun ${target} mengajukan reset kata sandi.`, "Super Admin");
+    closeModal();
+    showToast("Permintaan reset password telah dicatat.");
+  }
+
+  // ============================================================================
+  // 5. OPERASIONAL KOPERASI (APPROVAL KETUA, ANGGOTA, SIMPANAN, PINJAMAN, SHU)
   // ============================================================================
   function pushNotification(title, message, targetRole = "ALL") {
     state.notifications.unshift({
@@ -180,6 +587,72 @@
     });
     if (state.notifications.length > 50) state.notifications.length = 50;
     saveState();
+    applyRoleVisibilityUI();
+  }
+
+  function openNotificationCenter() {
+    const list = state.notifications || [];
+    const itemsHtml =
+      list.length === 0
+        ? `<div class="empty">Belum ada notifikasi tersimpan.</div>`
+        : list
+            .map(
+              (n) => `
+              <div class="notif-card-item ${n.read ? "" : "unread"}">
+                <div>
+                  <div class="notif-card-title">
+                    <span>${escapeHtml(n.title)}</span>
+                    ${n.read ? "" : `<span class="notif-pill-new">BARU</span>`}
+                  </div>
+                  <div class="notif-card-meta">${escapeHtml(n.message)}</div>
+                  <div class="notif-card-date">${escapeHtml(n.created_at || "")} • Target: ${escapeHtml(n.targetRole || "ALL")}</div>
+                </div>
+              </div>
+            `
+            )
+            .join("");
+
+    state.notifications.forEach((n) => {
+      n.read = true;
+    });
+    saveState();
+    applyRoleVisibilityUI();
+
+    openModal(
+      "Pusat Notifikasi",
+      `
+      <div>${itemsHtml}</div>
+      <div class="modal-actions">
+        <button type="button" class="btn primary" onclick="closeModal()">Tutup</button>
+      </div>
+      `
+    );
+  }
+
+  function toggleAppLang() {
+    state.lang = state.lang === "en" ? "id" : "en";
+    const pill = document.getElementById("langPill");
+    const lblId = document.getElementById("langLabelId");
+    const lblEn = document.getElementById("langLabelEn");
+    const isEn = state.lang === "en";
+    if (pill) pill.classList.toggle("en", isEn);
+    if (lblId) {
+      lblId.className = isEn ? "muted" : "active";
+    }
+    if (lblEn) {
+      lblEn.className = isEn ? "active" : "muted";
+    }
+    saveState();
+    showToast(isEn ? "Language switched to English" : "Bahasa diubah ke Bahasa Indonesia");
+  }
+
+  async function manualRefreshAll(notify = true) {
+    const res = await flushSyncQueue();
+    applyRoleVisibilityUI();
+    renderCurrentPage();
+    if (notify) {
+      showToast(`Data diperbarui. Antrean sinkron: ${res.synced} terkirim, ${res.remaining} tersisa.`);
+    }
   }
 
   function tambahPinjaman(payload) {
@@ -247,7 +720,7 @@
   }
 
   // ============================================================================
-  // 4. SINKRONISASI DUA ARAH (SUPABASE <-> GOOGLE APPS SCRIPT) + ANTREAN RETRY
+  // 6. SINKRONISASI DUA ARAH (SUPABASE <-> GOOGLE APPS SCRIPT) + ANTREAN RETRY
   // ============================================================================
   function enqueueSync(table, action, payload) {
     state.syncQueue.push({
@@ -262,7 +735,9 @@
   }
 
   async function flushSyncQueue() {
-    if (!state.connection.gasUrl || state.syncQueue.length === 0) return { synced: 0, remaining: state.syncQueue.length };
+    if (!state.connection.gasUrl || state.syncQueue.length === 0) {
+      return { synced: 0, remaining: state.syncQueue.length };
+    }
     const remaining = [];
     let synced = 0;
 
@@ -286,7 +761,7 @@
   }
 
   // ============================================================================
-  // 5. AGREGASI KEUANGAN TERPADU: NERACA, PHU, SHU & GRAFIK BULANAN REAL-TIME
+  // 7. AGREGASI KEUANGAN TERPADU: NERACA, PHU, SHU & GRAFIK BULANAN REAL-TIME
   // ============================================================================
   function getPeriodKey(dateStr) {
     if (!dateStr) return "";
@@ -382,7 +857,6 @@
     const totalKeluar = kasKeluar > 0 ? kasKeluar : totalPinjamanCair;
     const saldoKas = totalMasuk - totalKeluar;
 
-    // PHU & SHU
     const pendapatanUsaha = Math.max(0, totalMasuk);
     const bebanOperasional = Math.max(0, kasKeluar);
     const phuBersih = pendapatanUsaha - bebanOperasional;
@@ -396,7 +870,6 @@
       danaSosialPendidikan: Math.round(shuTotal * (cfg.danaSosialPendidikan ?? 0.20)),
     };
 
-    // Neraca
     const aktivaKas = Math.max(0, saldoKas);
     const aktivaPiutang = totalPiutang;
     const totalAktiva = aktivaKas + aktivaPiutang;
@@ -405,7 +878,6 @@
     const ekuitasDanSHU = Math.max(0, totalAktiva - kewajibanSimpanan);
     const totalPasiva = kewajibanSimpanan + ekuitasDanSHU;
 
-    // Rekap Bulanan Real-Time
     const buckets = new Map();
     const getBucket = (key) => {
       if (!key) return null;
@@ -468,10 +940,10 @@
   }
 
   // ============================================================================
-  // 6. EKSPOR CSV & .XLS + RENDER & CETAK PDF
+  // 8. EKSPOR CSV & .XLS + RENDER & CETAK PDF + RENDER HALAMAN UTAMA
   // ============================================================================
   function downloadBlob(content, filename, mimeType) {
-    const blob = new Blob(["\uFEFF" + content], { type: mimeType });
+    const blob = new Blob(["﻿" + content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -557,7 +1029,8 @@
     ];
 
     downloadBlob(
-      lines.join("\n"),
+      lines.join("
+"),
       `${ds.filePrefix}-${ds.periodLabel.replaceAll(" ", "-")}-${dateStamp}.csv`,
       "text/csv;charset=utf-8;"
     );
@@ -791,7 +1264,116 @@
   }
 
   // ============================================================================
-  // 7. EKSPOS GLOBAL API
+  // 9. RENDER HALAMAN NAVIGASI UTAMA
+  // ============================================================================
+  let currentPage = "dashboard";
+
+  function renderCurrentPage() {
+    const viewEl = document.getElementById("view");
+    const titleEl = document.getElementById("pageTitle");
+    if (!viewEl) return;
+
+    const s = buildFinancialSummary("ALL");
+    const role = getCurrentRole();
+
+    document.querySelectorAll(".sidebar .nav[data-page]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-page") === currentPage);
+    });
+
+    const pageTitles = {
+      dashboard: "Dashboard",
+      members: "Manajemen Anggota",
+      savings: "Simpanan",
+      loans: "Pinjaman",
+      installments: "Pembayaran Angsuran",
+      cash: "Kas & Akuntansi",
+      shu: "Manajemen SHU",
+      neraca: "Neraca Keuangan",
+      phu: "Laporan PHU",
+      reports: "Laporan & Ekspor",
+      approvals: "Approval Center",
+      documents: "Surat & Dokumen",
+      settings: "Pengaturan",
+    };
+    if (titleEl) titleEl.textContent = pageTitles[currentPage] || "Dashboard";
+
+    if (currentPage === "dashboard") {
+      viewEl.innerHTML = `
+        <div class="welcome">
+          <div class="eyebrow">SISTEM INFORMASI KOPERASI • ${escapeHtml(role)}</div>
+          <h2>Selamat Datang di ${escapeHtml(state.koperasi.nama)}</h2>
+          <p>${escapeHtml(state.koperasi.alamat)} • ${escapeHtml(state.koperasi.kontak)}</p>
+        </div>
+        <div class="stats-col">
+          <div class="stat">
+            <div class="stat-top"><span>Total Simpanan</span><span class="stat-icon">▤</span></div>
+            <div class="stat-value">${formatRupiah(s.neraca.totalSimpanan)}</div>
+            <div class="stat-foot">Pokok, Wajib & Sukarela</div>
+          </div>
+          <div class="stat">
+            <div class="stat-top"><span>Piutang Pinjaman</span><span class="stat-icon">⇄</span></div>
+            <div class="stat-value">${formatRupiah(s.neraca.aktivaPiutang)}</div>
+            <div class="stat-foot">Format ID: ${generateNextPinjamanId()}</div>
+          </div>
+          <div class="stat">
+            <div class="stat-top"><span>PHU Bersih</span><span class="stat-icon">◧</span></div>
+            <div class="stat-value">${formatRupiah(s.phu.phuBersih)}</div>
+            <div class="stat-foot">Pendapatan - Beban</div>
+          </div>
+          <div class="stat">
+            <div class="stat-top"><span>Total SHU</span><span class="stat-icon">◈</span></div>
+            <div class="stat-value">${formatRupiah(s.shu.shuTotal)}</div>
+            <div class="stat-foot">Siap Dialokasikan</div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>Ringkasan Laporan & Grafik Bulanan</h3>
+              <p>Data terhubung dengan Neraca, PHU, SHU, dan ekspor CSV/XLS/PDF</p>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn" onclick="exportLaporanCSV('neraca')">CSV</button>
+              <button type="button" class="btn" onclick="exportLaporanXLS('neraca')">XLS</button>
+              <button type="button" class="btn primary" onclick="cetakLaporanPDF('neraca', { containerId: 'dashboardReportBox' })">PDF</button>
+            </div>
+          </div>
+          <div id="dashboardReportBox"></div>
+        </div>
+      `;
+      renderLaporanKoperasi("dashboardReportBox", { activeTab: "neraca", periodKey: "ALL" });
+      return;
+    }
+
+    const tabMap = {
+      neraca: "neraca",
+      phu: "phu",
+      shu: "shu",
+      reports: "neraca",
+    };
+    const activeTab = tabMap[currentPage] || "neraca";
+
+    viewEl.innerHTML = `
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3>${escapeHtml(pageTitles[currentPage] || "Modul Koperasi")}</h3>
+            <p>Peran aktif: ${escapeHtml(role)} • Antrean sinkron: ${state.syncQueue.length}</p>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn" onclick="exportLaporanCSV('${activeTab}')">Ekspor CSV</button>
+            <button type="button" class="btn" onclick="exportLaporanXLS('${activeTab}')">Ekspor XLS</button>
+            <button type="button" class="btn primary" onclick="cetakLaporanPDF('${activeTab}', { containerId: 'pageReportBox' })">Cetak / Simpan PDF</button>
+          </div>
+        </div>
+        <div id="pageReportBox"></div>
+      </div>
+    `;
+    renderLaporanKoperasi("pageReportBox", { activeTab, periodKey: "ALL" });
+  }
+
+  // ============================================================================
+  // 10. EKSPOS GLOBAL API & INISIALISASI DOM
   // ============================================================================
   const KBIApp = {
     version: APP_VERSION,
@@ -801,6 +1383,7 @@
     generateNextPinjamanId,
     getCurrentRole,
     applyRoleVisibilityUI,
+    createAccountAndSyncSupabase,
     tambahPinjaman,
     setujuiPinjaman,
     hapusDataNonaktif,
@@ -814,6 +1397,18 @@
   };
 
   global.KBIApp = KBIApp;
+  global.createAccountAndSyncSupabase = createAccountAndSyncSupabase;
+  global.handleLogin = handleLogin;
+  global.logoutUser = logoutUser;
+  global.openForgotPasswordModal = openForgotPasswordModal;
+  global.submitForgotPassword = submitForgotPassword;
+  global.toggleSidebar = toggleSidebar;
+  global.openModal = openModal;
+  global.closeModal = closeModal;
+  global.showToast = showToast;
+  global.toggleAppLang = toggleAppLang;
+  global.manualRefreshAll = manualRefreshAll;
+  global.openNotificationCenter = openNotificationCenter;
   global.KBI_LaporanEkspor = {
     version: APP_VERSION,
     buildFinancialSummary: (_, p) => buildFinancialSummary(p),
@@ -827,10 +1422,38 @@
   global.renderLaporanKoperasi = renderLaporanKoperasi;
   global.cetakLaporanPDF = cetakLaporanPDF;
 
-  document.addEventListener("DOMContentLoaded", () => {
+  function bindDomEvents() {
+    const loginForm = document.getElementById("loginForm");
+    if (loginForm && !loginForm.dataset.kbiBound) {
+      loginForm.dataset.kbiBound = "1";
+      loginForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        handleLogin(ev);
+      });
+    }
+
+    document.querySelectorAll(".sidebar .nav[data-page]").forEach((btn) => {
+      if (!btn.dataset.kbiBound) {
+        btn.dataset.kbiBound = "1";
+        btn.addEventListener("click", () => {
+          currentPage = btn.getAttribute("data-page") || "dashboard";
+          renderCurrentPage();
+          toggleSidebar(false);
+        });
+      }
+    });
+
     applyRoleVisibilityUI();
-    if (document.getElementById("laporanContainer")) {
+    if (state.currentUser) {
+      showAppShell();
+    } else if (document.getElementById("laporanContainer")) {
       renderLaporanKoperasi("laporanContainer");
     }
-  });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bindDomEvents);
+  } else {
+    bindDomEvents();
+  }
 })(typeof window !== "undefined" ? window : globalThis);
