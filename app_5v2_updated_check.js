@@ -193,12 +193,13 @@ function validatePhotoProofCount() {
   return true;
 }
 
-function registerPhotoProofArchive({ title, category, docProofType, owner, date, refId, photos }) {
+async function registerPhotoProofArchive({ title, category, docProofType, owner, date, refId, photos }) {
   if (!Array.isArray(photos) || !photos.length) return;
   if (!Array.isArray(db.documents)) db.documents = [];
+  const docId = generateUuid();
   const docNo = `BKT-${String(db.documents.length + 1).padStart(3, '0')}/KBI/${(date || today()).slice(0, 4)}`;
-  db.documents.unshift({
-    id: 'doc-bkt-' + Date.now() + '-' + Math.floor(Math.random() * 100),
+  const docObj = {
+    id: docId,
     refId: refId || '',
     number: docNo,
     date: date || today(),
@@ -208,8 +209,44 @@ function registerPhotoProofArchive({ title, category, docProofType, owner, date,
     docProofType: docProofType || title,
     photos: [...photos].slice(0, 3),
     status: 'Terlampir'
-  });
+  };
+  db.documents.unshift(docObj);
+  saveLocal();
+
+  if (sb && !usingDemo) {
+    try {
+      const { error } = await sb.from('documents').upsert({
+        id: docObj.id,
+        ref_id: docObj.refId || null,
+        doc_number: docObj.number,
+        number: docObj.number,
+        doc_date: docObj.date,
+        date: docObj.date,
+        title: docObj.title,
+        owner: docObj.owner,
+        member_name: docObj.owner,
+        category: docObj.category,
+        doc_proof_type: docObj.docProofType,
+        photos: docObj.photos,
+        status: docObj.status
+      }, { onConflict: 'id' });
+      if (error) {
+        await sb.from('documents').upsert({
+          id: docObj.id,
+          number: docObj.number,
+          date: docObj.date,
+          title: docObj.title,
+          owner: docObj.owner,
+          category: docObj.category,
+          photos: docObj.photos,
+          status: docObj.status
+        }, { onConflict: 'id' });
+      }
+    } catch (_) {}
+  }
+  pushRecordToEdgeSheets('INSERT', 'documents', docObj);
 }
+
 
 function openPhotoProofViewer(title, photosJsonEncoded) {
   let photos = [];
@@ -2130,10 +2167,13 @@ async function loadProfileAndData(forceRefresh = false) {
           };
         });
     }
-    if (docRes && !docRes.error && Array.isArray(docRes.data)) {
+        if (docRes && !docRes.error && Array.isArray(docRes.data)) {
       const localDocMap = new Map((db.documents || []).map(x => [String(x.id), x]));
       const remoteDocs = docRes.data.map(r => {
         const loc = localDocMap.get(String(r.id)) || {};
+        const parsedPhotos = Array.isArray(r.photos)
+          ? r.photos
+          : (typeof r.photos === 'string' && r.photos.startsWith('[') ? JSON.parse(r.photos) : []);
         return {
           id: r.id,
           refId: r.ref_id || loc.refId || '',
@@ -2143,14 +2183,15 @@ async function loadProfileAndData(forceRefresh = false) {
           owner: mapLegacyMemberName(r.owner || r.member_name || r.owner_name || loc.owner || 'Umum / Organisasi'),
           category: r.category || loc.category || 'Organisasi',
           docProofType: r.doc_proof_type || r.proof_type || loc.docProofType || r.title || '-',
-          photos: Array.isArray(r.photos) && r.photos.length ? r.photos : (loc.photos || []),
+          photos: parsedPhotos.length ? parsedPhotos : (loc.photos || []),
           status: r.status || loc.status || 'Terlampir'
         };
       });
       const remoteDocIds = new Set(remoteDocs.map(d => String(d.id)));
-      const localProofOnly = (db.documents || []).filter(d => !remoteDocIds.has(String(d.id)) && String(d.id || '').startsWith('doc-bkt-'));
-      db.documents = [...remoteDocs, ...localProofOnly];
+      const localUnsynced = (db.documents || []).filter(d => !remoteDocIds.has(String(d.id)));
+      db.documents = [...remoteDocs, ...localUnsynced];
     }
+
     if (!profRes.error && Array.isArray(profRes.data) && profRes.data.length) {
       const deletedEm = new Set((Array.isArray(db.deletedUsers) ? db.deletedUsers : []).map(d => String(d.email || '').trim().toLowerCase()).filter(Boolean));
       const keptLocal = (db.localUsers || []).filter(u => {
@@ -5352,17 +5393,23 @@ async function decideApproval(id, decision) {
 
 function documents() {
   const u = getActiveUser();
-  const isMember = u.role === 'Anggota';
-  const canManageDocs = hasPerm('documents', ['Kelola Penuh', 'Kelola']);
-  const rows = isMember ? db.documents.filter(d => normKey(d.owner) === normKey(u.fullName)) : db.documents;
+  const role = normalizeRole(u.role);
+  const isMember = role === 'Anggota';
+  const canManageDocs = ['Super Admin', 'Ketua', 'Sekretaris', 'Admin'].includes(role) || hasPerm('documents', ['Kelola Penuh', 'Kelola']);
+  const rows = isMember
+    ? (db.documents || []).filter(d => normKey(d.owner) === normKey(u.fullName))
+    : (db.documents || []);
 
   return `
     <div class="section-head">
       <div>
         <h2>${isMember ? (appLang === 'en' ? 'My Personal Documents' : 'Dokumen Pribadi Saya') : t('navDocuments')}</h2>
-        <p>${appLang === 'en' ? 'Cooperative letters, certificates & uploaded photo proofs' : 'Arsip surat resmi koperasi, bukti transaksi, dan lampiran bukti foto'} (${(ROLE_PERMISSIONS[u.role] && ROLE_PERMISSIONS[u.role].documents) || 'Lihat'})</p>
+        <p>${appLang === 'en' ? 'Cooperative letters, certificates & uploaded photo proofs' : 'Arsip seluruh surat resmi koperasi, bukti transaksi, dan lampiran bukti foto'} (${role})</p>
       </div>
-      ${canManageDocs ? `<button class="btn primary" onclick="docModal()">${appLang === 'en' ? '+ Add Document / Photo Proof' : '+ Buat Surat / Unggah Bukti Foto'}</button>` : ''}
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn" onclick="manualRefreshAll(true)">↻ Sinkronkan Arsip</button>
+        ${canManageDocs ? `<button type="button" class="btn primary" onclick="docModal()">${appLang === 'en' ? '+ Add Document / Photo Proof' : '+ Buat Surat / Unggah Bukti Foto'}</button>` : ''}
+      </div>
     </div>
     <div class="panel">
       <div class="table-wrap">
@@ -5442,6 +5489,7 @@ async function saveDoc() {
   };
 
   let sbSaved = false;
+  let sbErrMsg = '';
   if (sb && !usingDemo) {
     const payloadFull = {
       id: obj.id,
@@ -5457,34 +5505,25 @@ async function saveDoc() {
       photos: obj.photos,
       status: obj.status
     };
-    let { error: docErr } = await sb.from('documents').insert(payloadFull);
+    let { error: docErr } = await sb.from('documents').upsert(payloadFull, { onConflict: 'id' });
     if (docErr && /column .* does not exist|Could not find the/i.test(docErr.message || '')) {
-      const retry = await sb.from('documents').insert({
+      const retry = await sb.from('documents').upsert({
         id: obj.id,
         number: obj.number,
         date: obj.date,
         title: obj.title,
         owner: obj.owner,
         category: obj.category,
-        doc_proof_type: obj.docProofType,
         photos: obj.photos,
         status: obj.status
-      });
+      }, { onConflict: 'id' });
       docErr = retry.error;
-      if (docErr && /column .* does not exist|Could not find the/i.test(docErr.message || '')) {
-        const retryMin = await sb.from('documents').insert({
-          id: obj.id,
-          title: `${obj.number} - ${obj.title}`,
-          category: obj.category,
-          status: obj.status
-        });
-        docErr = retryMin.error;
-      }
     }
     if (!docErr) {
       sbSaved = true;
     } else {
-      console.warn('Gagal simpan documents ke Supabase:', docErr.message);
+      sbErrMsg = docErr.message || 'Gagal sinkron ke Supabase';
+      console.warn('Gagal simpan documents ke Supabase:', sbErrMsg);
     }
   }
 
@@ -5495,8 +5534,8 @@ async function saveDoc() {
   closeModal();
   render();
   toast(sbSaved
-    ? `Dokumen & ${photos.length} bukti foto tersimpan dan tersinkron ke Supabase!`
-    : `Dokumen & ${photos.length} bukti foto berhasil disimpan.`);
+    ? `Dokumen & ${photos.length} bukti foto tersimpan ke Supabase (lintas HP)!`
+    : `Tersimpan lokal, namun gagal ke Supabase: ${sbErrMsg}`);
 }
 
 async function deleteDocumentRecord(id) {
