@@ -7,12 +7,9 @@
 (function (global) {
   "use strict";
 
-  const APP_VERSION = "5v2-20261214-4";
+  const APP_VERSION = "5v2-20261214-6";
   const STATE_STORAGE_KEY = "kbi_app_state_5v2";
 
-  // ============================================================================
-  // 1. STATE UTAMA & KONFIGURASI DEFAULT
-  // ============================================================================
   const defaultState = {
     version: APP_VERSION,
     lang: "id",
@@ -134,9 +131,6 @@
     }
   }
 
-  // ============================================================================
-  // 2. KLIEN SUPABASE OTOMATIS & FUNGSI TAMBAH AKUN MULTI-JALUR
-  // ============================================================================
   function getSupabaseClient() {
     if (global.supabaseClient) return global.supabaseClient;
     if (global.sb) return global.sb;
@@ -195,7 +189,6 @@
       return report;
     }
 
-    // Jalur 1: RPC `register_coop_account`
     try {
       const { data: rpcRes, error: rpcErr } = await sb.rpc("register_coop_account", {
         p_id: cleanId,
@@ -218,7 +211,6 @@
       report.errors.push("RPC exception: " + (e.message || e));
     }
 
-    // Jalur 2: Supabase Authentication (`auth.signUp`)
     if (cleanEmail && cleanPassword && sb.auth && typeof sb.auth.signUp === "function") {
       try {
         const { data: authData, error: authErr } = await sb.auth.signUp({
@@ -246,7 +238,6 @@
       }
     }
 
-    // Jalur 3: Tabel `public.profiles`
     try {
       const { error: profErr } = await sb
         .from("profiles")
@@ -260,7 +251,6 @@
       report.errors.push("profiles exception: " + (e.message || e));
     }
 
-    // Jalur 4: Tabel `users` / `coop_users` / `members` / `anggota`
     const extraTables = ["users", "coop_users", "members", "anggota"];
     for (const tbl of extraTables) {
       try {
@@ -276,9 +266,6 @@
     return report;
   }
 
-  // ============================================================================
-  // 3. UTILITAS FORMAT, ID KPR-001, RBAC & UI SHELL
-  // ============================================================================
   function formatRupiah(amount) {
     return new Intl.NumberFormat("id-ID", {
       style: "currency",
@@ -415,9 +402,6 @@
     if (dotEl) dotEl.style.display = unreadCount > 0 ? "block" : "none";
   }
 
-  // ============================================================================
-  // 4. AUTENTIKASI LOGIN, LUPA SANDI & SHELL APLIKASI
-  // ============================================================================
   function showAppShell() {
     const loginScreen = document.getElementById("loginScreen");
     const appShell = document.getElementById("appShell");
@@ -477,7 +461,6 @@
       return false;
     }
 
-    // Coba login melalui Supabase Auth jika klien tersedia & dikonfigurasi
     const sb = getSupabaseClient();
     let matchedUser = (state.users || []).find(
       (u) =>
@@ -573,9 +556,6 @@
     showToast("Permintaan reset password telah dicatat.");
   }
 
-  // ============================================================================
-  // 5. OPERASIONAL KOPERASI (APPROVAL KETUA, ANGGOTA, SIMPANAN, PINJAMAN, SHU)
-  // ============================================================================
   function pushNotification(title, message, targetRole = "ALL") {
     state.notifications.unshift({
       id: `NTF-${Date.now()}`,
@@ -719,9 +699,6 @@
     return before - state[entityName].length;
   }
 
-  // ============================================================================
-  // 6. SINKRONISASI DUA ARAH (SUPABASE <-> GOOGLE APPS SCRIPT) + ANTREAN RETRY
-  // ============================================================================
   function enqueueSync(table, action, payload) {
     state.syncQueue.push({
       queueId: `SYNC-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -760,9 +737,6 @@
     return { synced, remaining: remaining.length };
   }
 
-  // ============================================================================
-  // 7. AGREGASI KEUANGAN TERPADU: NERACA, PHU, SHU & GRAFIK BULANAN REAL-TIME
-  // ============================================================================
   function getPeriodKey(dateStr) {
     if (!dateStr) return "";
     const d = new Date(dateStr);
@@ -939,11 +913,8 @@
     };
   }
 
-  // ============================================================================
-  // 8. EKSPOR CSV & .XLS + RENDER & CETAK PDF + RENDER HALAMAN UTAMA
-  // ============================================================================
   function downloadBlob(content, filename, mimeType) {
-    const blob = new Blob(["﻿" + content], { type: mimeType });
+    const blob = new Blob(["\uFEFF" + content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -1029,8 +1000,7 @@
     ];
 
     downloadBlob(
-      lines.join("
-"),
+      lines.join("\n"),
       `${ds.filePrefix}-${ds.periodLabel.replaceAll(" ", "-")}-${dateStamp}.csv`,
       "text/csv;charset=utf-8;"
     );
@@ -1263,9 +1233,6 @@
     }, 300);
   }
 
-  // ============================================================================
-  // 9. RENDER HALAMAN NAVIGASI UTAMA
-  // ============================================================================
   let currentPage = "dashboard";
 
   function renderCurrentPage() {
@@ -1372,9 +1339,6 @@
     renderLaporanKoperasi("pageReportBox", { activeTab, periodKey: "ALL" });
   }
 
-  // ============================================================================
-  // 10. EKSPOS GLOBAL API & INISIALISASI DOM
-  // ============================================================================
   const KBIApp = {
     version: APP_VERSION,
     state,
