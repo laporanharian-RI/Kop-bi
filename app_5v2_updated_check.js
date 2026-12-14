@@ -1976,20 +1976,43 @@ window.addEventListener('focus', () => {
 async function loadProfileAndData(forceRefresh = false) {
   if (!sb || usingDemo) return;
   try {
+    const safeSelect = async (tableName, orderCol = null, ascending = false) => {
+      try {
+        let q = sb.from(tableName).select('*');
+        if (orderCol) {
+          const orderedRes = await q.order(orderCol, { ascending });
+          if (!orderedRes.error) return orderedRes;
+        }
+        return await sb.from(tableName).select('*');
+      } catch (err) {
+        return { data: null, error: err };
+      }
+    };
+
     const [mRes, sRes, lRes, pRes, cRes, aRes, profRes, fpRes, notifRes, shuRes, finRepRes, cfgRes] = await Promise.all([
-      sb.from('members').select('*').order('created_at', { ascending: false }),
-      sb.from('savings_transactions').select('*').order('created_at', { ascending: false }),
-      sb.from('loans').select('*').order('created_at', { ascending: false }),
-      sb.from('installment_payments').select('*').order('created_at', { ascending: false }),
-      sb.from('cash_transactions').select('*').order('created_at', { ascending: false }),
-      sb.from('approvals').select('*').order('created_at', { ascending: false }),
-      sb.from('profiles').select('*'),
-      sb.from('password_reset_requests').select('*').order('created_at', { ascending: false }),
-      sb.from('notifications').select('*').order('created_at', { ascending: false }),
-      sb.from('shu_distributions').select('*').order('created_at', { ascending: false }),
-      sb.from('financial_reports').select('*').order('updated_at', { ascending: false }),
-      sb.from('cooperative_settings').select('*').limit(1)
+      safeSelect('members', 'created_at', false),
+      safeSelect('savings_transactions', 'created_at', false),
+      safeSelect('loans', 'created_at', false),
+      safeSelect('installment_payments', 'created_at', false),
+      safeSelect('cash_transactions', 'created_at', false),
+      safeSelect('approvals', 'created_at', false),
+      safeSelect('profiles', null, false),
+      safeSelect('password_reset_requests', 'created_at', false),
+      safeSelect('notifications', 'created_at', false),
+      safeSelect('shu_distributions', 'created_at', false),
+      safeSelect('financial_reports', 'updated_at', false),
+      safeSelect('cooperative_settings', null, false)
     ]);
+
+    window.__kbiLastSyncDiagnostics = {
+      at: new Date().toLocaleTimeString('id-ID'),
+      members: { count: Array.isArray(mRes.data) ? mRes.data.length : 0, err: mRes.error ? (mRes.error.message || String(mRes.error)) : '' },
+      savings: { count: Array.isArray(sRes.data) ? sRes.data.length : 0, err: sRes.error ? (sRes.error.message || String(sRes.error)) : '' },
+      loans: { count: Array.isArray(lRes.data) ? lRes.data.length : 0, err: lRes.error ? (lRes.error.message || String(lRes.error)) : '' },
+      payments: { count: Array.isArray(pRes.data) ? pRes.data.length : 0, err: pRes.error ? (pRes.error.message || String(pRes.error)) : '' },
+      cash: { count: Array.isArray(cRes.data) ? cRes.data.length : 0, err: cRes.error ? (cRes.error.message || String(cRes.error)) : '' },
+      profiles: { count: Array.isArray(profRes.data) ? profRes.data.length : 0, err: profRes.error ? (profRes.error.message || String(profRes.error)) : '' }
+    };
 
     if (!mRes.error && Array.isArray(mRes.data)) {
       db.members = mRes.data.map(r => ({
@@ -2283,7 +2306,9 @@ function showAppForUser(userObj) {
     });
   }
   render();
-  manualRefreshAll(false);
+  (async () => {
+    await manualRefreshAll(false);
+  })();
 }
 
 function logoutUser() {
@@ -3279,6 +3304,21 @@ function dashboard() {
       </div>
     </div>` : '';
 
+  const syncDiag = window.__kbiLastSyncDiagnostics || null;
+  const syncErrors = syncDiag
+    ? Object.entries(syncDiag)
+        .filter(([k, v]) => k !== 'at' && v && v.err)
+        .map(([k, v]) => `${k}: ${v.err}`)
+    : [];
+  const allZeroData = (db.members.length === 0 && db.savings.length === 0 && db.loans.length === 0 && db.cash.length === 0);
+  const syncAlertBox = (sb && !usingDemo && (syncErrors.length > 0 || allZeroData)) ? `
+    <div class="notice-box" style="margin-top:12px;border-color:#f59e0b;background:#fffbeb;color:#78350f">
+      <b>Status Sinkronisasi Supabase (${syncDiag ? syncDiag.at : 'belum sinkron'}):</b>
+      Anggota: <b>${db.members.length}</b> • Simpanan: <b>${db.savings.length}</b> • Pinjaman: <b>${db.loans.length}</b> • Kas: <b>${db.cash.length}</b>.
+      ${syncErrors.length ? `<div style="margin-top:4px;color:#b91c1c"><b>Kendala Query/RLS:</b> ${escapeHtml(syncErrors.join(' | '))}</div>` : '<div style="margin-top:4px">Jika di Supabase tabel sudah terisi namun di sini 0, periksa kebijakan RLS (SELECT policy) pada tabel di Supabase atau klik muat ulang.</div>'}
+      <div style="margin-top:8px"><button type="button" class="btn primary" onclick="manualRefreshAll(true)">↻ Tarik Data Supabase Sekarang</button></div>
+    </div>` : '';
+
   return `
     ${cfg.showWelcome ? `<section class="welcome" style="background:${cfg.bannerColor || 'linear-gradient(125deg,#7c3aed 0%,#6d28d9 58%,#5b21b6 100%)'}">
       <div>
@@ -3289,6 +3329,7 @@ function dashboard() {
     </section>` : ''}
 
     ${statCards.length ? `<div class="stats-col" style="${gridColsStyle}">${statCards.join('')}</div>` : ''}
+    ${syncAlertBox}
     ${quickShortcuts}
     ${chartPanel}
     ${rolePanel}
