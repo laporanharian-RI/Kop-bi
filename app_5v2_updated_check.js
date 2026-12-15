@@ -1377,55 +1377,61 @@ async function syncAdminUsersFromEdge() {
 
 async function syncAllToGoogleSheets(silent = false, extraAction = 'sync_all') {
   if (!sheetsConfig.url) {
-    if (!silent) toast(appLang === 'en' ? 'Google Sheets Apps Script URL is not configured.' : 'URL Google Sheets Apps Script belum terpasang.');
+    if (!silent) toast(appLang === 'en' ? 'Google Sheets Apps Script URL is not configured.' : 'URL Google Sheets Apps Script belum diatur.');
     return false;
   }
-  try {
-    const payload = {
-      action: extraAction,
-      secret: sheetsConfig.secret || '',
-      'x-kbi-sync-secret': sheetsConfig.secret || '',
-      cooperative: db.settings.name,
-      synced_at: new Date().toISOString(),
-      data: {
-        members: db.members,
-        savings: db.savings,
-        loans: db.loans,
-        payments: db.payments,
-        cash: db.cash,
-        approvals: db.approvals,
-        documents: db.documents,
-        shu: db.shu,
-        password_reset_requests: db.passwordResetRequests,
-        locked_user_alerts: db.lockedUserAlerts,
-        notifications: db.remoteNotifications || [],
-        users: (db.localUsers || []).map(u => ({
-          id: u.id,
-          memberNo: u.memberNo,
-          fullName: u.fullName,
-          email: u.email,
-          role: normalizeRole(u.role),
-          status: u.status
-        }))
-      }
-    };
-    const sep = sheetsConfig.url.includes('?') ? '&' : '?';
-    const targetUrl = sheetsConfig.secret
-      ? `${sheetsConfig.url}${sep}secret=${encodeURIComponent(sheetsConfig.secret)}`
-      : sheetsConfig.url;
 
-    await fetch(targetUrl, {
+  try {
+    const cleanDocs = (db.documents || []).map(d =>
+      typeof normalizePayloadForSheets === 'function' ? normalizePayloadForSheets('documents', d) : d
+    );
+
+    const payloadData = {
+      members: db.members || [],
+      savings: db.savings || [],
+      loans: db.loans || [],
+      payments: db.payments || [],
+      cash: db.cash || [],
+      documents: cleanDocs,
+      approvals: db.approvals || [],
+      shu: db.shu || []
+    };
+
+    const bulkBody = {
+      action: extraAction || 'sync_all',
+      type: 'SYNC_ALL',
+      data: payloadData,
+      synced_at: new Date().toISOString()
+    };
+
+    // Jika melewati Edge Function 'sync-to-sheet' dan autoSync aktif
+    if (sheetsConfig.autoSync && typeof callEdgeFunction === 'function') {
+      try {
+        await callEdgeFunction(
+          'sync-to-sheet',
+          bulkBody,
+          sheetsConfig.secret || ''
+        );
+        if (!silent) toast(appLang === 'en' ? 'Synced to Google Sheets!' : 'Berhasil sinkron ke Google Sheets!');
+        return true;
+      } catch (edgeErr) {
+        console.warn('Edge sync_all gagal, mencoba kirim langsung ke Apps Script:', edgeErr.message);
+      }
+    }
+
+    // Fallback langsung ke URL Google Apps Script
+    await fetch(sheetsConfig.url, {
       method: 'POST',
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(bulkBody)
     });
-    sheetsConfig.lastSync = new Date().toLocaleString('id-ID');
-    if (!silent) toast(appLang === 'en' ? 'Data successfully synced to Google Sheets!' : 'Data berhasil dikirim ke Google Sheets!');
-    if (page === 'settings') render();
+
+    if (!silent) toast(appLang === 'en' ? 'Synced to Google Sheets!' : 'Berhasil sinkron ke Google Sheets!');
     return true;
   } catch (err) {
-    if (!silent) toast('Gagal menyinkronkan ke Google Sheets: ' + (err.message || err));
+    console.error('Gagal syncAllToGoogleSheets:', err);
+    if (!silent) toast('Gagal sinkron ke Google Sheets: ' + (err.message || err));
     return false;
   }
 }
