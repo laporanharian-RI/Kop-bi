@@ -2329,6 +2329,7 @@ async function loadProfileAndData(forceRefresh = false) {
     }
     await syncAdminUsersFromEdge();
     normalizeLoadedRecords();
+    db.documents = dedupeDocumentsList(db.documents || []);
     saveLocal();
     updateNotifDot();
     if (forceRefresh) render();
@@ -5400,6 +5401,34 @@ async function decideApproval(id, decision) {
   render();
   toast(`Pengajuan telah ${decision.toLowerCase()} & disinkronkan ke semua perangkat.`);
 }
+
+function dedupeDocumentsList(list) {
+  const seenIds = new Set();
+  const seenKeys = new Set();
+  const result = [];
+
+  for (const item of (Array.isArray(list) ? list : [])) {
+    if (!item) continue;
+    const idKey = item.id ? String(item.id).trim().toLowerCase() : '';
+    const fallbackKey = [
+      String(item.refId || '').trim().toLowerCase(),
+      String(item.number || '').trim().toLowerCase(),
+      String(item.title || '').trim().toLowerCase(),
+      String(item.date || '').trim()
+    ].join('|');
+
+    if (idKey && seenIds.has(idKey)) continue;
+    if (!idKey && seenKeys.has(fallbackKey)) continue;
+    if (idKey && fallbackKey && seenKeys.has(fallbackKey) && !item.refId) continue;
+
+    if (idKey) seenIds.add(idKey);
+    if (fallbackKey) seenKeys.add(fallbackKey);
+    result.push(item);
+  }
+
+  return result;
+}
+
 async function syncDocumentsNow() {
   if (!sb || usingDemo) {
     render();
@@ -5439,6 +5468,8 @@ async function syncDocumentsNow() {
         status: r.status || loc.status || 'Terlampir'
       };
     });
+        db.documents = dedupeDocumentsList(db.documents);
+
     saveLocal();
     render();
     toast(`Berhasil sinkron ${db.documents.length} dokumen.`);
@@ -5505,7 +5536,7 @@ function documents() {
   const isMember = role === 'Anggota';
   const canManageDocs = ['Super Admin', 'Ketua', 'Sekretaris', 'Admin'].includes(role) || hasPerm('documents', ['Kelola Penuh', 'Kelola']);
 
-  const allDocs = Array.isArray(db.documents) ? db.documents : [];
+  const allDocs = dedupeDocumentsList(db.documents || []);
   const rows = isMember
     ? allDocs.filter(d => normKey(d.owner) === normKey(u.fullName) || normKey(d.owner) === normKey(u.username))
     : allDocs;
@@ -5518,7 +5549,7 @@ function documents() {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" class="btn" onclick="syncDocumentsNow()">↻ Muat Ulang Dokumen</button>
-        <button type="button" class="btn" onclick="pushLocalDocumentsToSupabase()">⬆ Upload Arsip ke Supabase</button>
+        <button type="button" class="btn" onclick="pushLocalDocumentsToSupabase()">⬆ Upload Dokumen</button>
 
         ${canManageDocs ? `<button type="button" class="btn primary" onclick="docModal()">${appLang === 'en' ? '+ Add Document / Photo Proof' : '+ Buat Surat / Unggah Bukti Foto'}</button>` : ''}
       </div>
