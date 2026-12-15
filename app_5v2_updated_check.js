@@ -2147,19 +2147,25 @@ async function loadProfileAndData(forceRefresh = false) {
       profiles: { count: Array.isArray(profRes.data) ? profRes.data.length : 0, err: profRes.error ? (profRes.error.message || String(profRes.error)) : '' }
     };
 
-    if (!mRes.error && Array.isArray(mRes.data)) {
-      db.members = mRes.data.map(r => ({
-        id: r.id,
-        no: r.member_number || r.member_no || r.no || '-',
-        name: mapLegacyMemberName(r.full_name || r.name || 'Anggota'),
-        nik: r.nik || '-',
-        phone: r.phone || '-',
-        address: r.address || '-',
-        joinDate: r.joined_at || r.join_date || r.joined || today(),
-        status: r.status || 'Aktif',
-        role: normalizeRole(r.role || 'Anggota')
-      }));
+        if (!mRes.error && Array.isArray(mRes.data)) {
+      if (mRes.data.length > 0 || (db.members || []).length === 0) {
+        const remoteIds = new Set(mRes.data.map(r => String(r.id)));
+        const localUnsynced = (db.members || []).filter(m => !remoteIds.has(String(m.id)) && m._pendingSync);
+        const mappedRemote = mRes.data.map(r => ({
+          id: r.id,
+          no: r.member_number || r.member_no || r.no || '-',
+          name: mapLegacyMemberName(r.full_name || r.name || 'Anggota'),
+          nik: r.nik || '-',
+          phone: r.phone || '-',
+          address: r.address || '-',
+          joinDate: r.joined_at || r.join_date || r.joined || today(),
+          status: r.status || 'Aktif',
+          role: normalizeRole(r.role || 'Anggota')
+        }));
+        db.members = [...localUnsynced, ...mappedRemote];
+      }
     }
+
     if (!sRes.error && Array.isArray(sRes.data)) {
       const localMap = new Map((db.savings || []).map(x => [x.id, x]));
       db.savings = sRes.data.map(r => {
@@ -3671,7 +3677,7 @@ async function saveMember(id) {
       return toast('Gagal simpan ke Supabase: ' + error.message);
     }
   }
-
+obj._pendingSync = true;
   if (id) {
     const idx = db.members.findIndex(x => x.id === id);
     if (idx >= 0) db.members[idx] = obj;
