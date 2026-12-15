@@ -4775,10 +4775,52 @@ function shu() {
   `;
 }
 
+function kbiGetAllShuMembers() {
+  const seen = new Set();
+  const list = [];
+
+  const addPerson = (rawName, rawId = '', rawNo = '') => {
+    const cleanName = mapLegacyMemberName(String(rawName || '').trim());
+    if (!cleanName) return;
+    const key = normKey(cleanName);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    list.push({
+      id: rawId || '',
+      no: rawNo || '',
+      name: cleanName
+    });
+  };
+
+  (Array.isArray(db.members) ? db.members : []).forEach(m => {
+    if (!m || m.status === 'Dihapus' || m.status === 'Nonaktif') return;
+    addPerson(m.name || m.fullName, m.id, m.no);
+  });
+
+  (Array.isArray(db.localUsers) ? db.localUsers : []).forEach(u => {
+    if (!u || u.status === 'Dihapus' || u.status === 'Nonaktif') return;
+    const r = normalizeRole(u.role || 'Anggota');
+    if (r === 'Anggota' || u.fullName) {
+      addPerson(u.fullName || u.name, u.id, u.memberNo);
+    }
+  });
+
+  return list;
+}
+
 function shuModal() {
+  const allMembers = kbiGetAllShuMembers();
+  const optionsHtml = allMembers.length
+    ? `<option value="">-- Pilih Anggota (${allMembers.length}) --</option>` +
+      allMembers.map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)}${m.no && m.no !== '-' ? ' (' + escapeHtml(m.no) + ')' : ''}</option>`).join('')
+    : '<option value="">-- Belum ada data anggota --</option>';
+
   openModal(appLang === 'en' ? 'Input SHU Distribution' : 'Input Pembagian SHU Anggota', `
     <div class="form-grid">
-      <div class="field"><label>${t('lblMemberName')}</label><input id="shuMember" list="shuMemberList" value="${escapeHtml(db.members[0]?.name || '')}"><datalist id="shuMemberList">${db.members.map(m => `<option value="${escapeHtml(m.name)}">`).join('')}</datalist></div>
+      <div class="field">
+        <label>${t('lblMemberName')}</label>
+        <select id="shuMember">${optionsHtml}</select>
+      </div>
       <div class="field"><label>${appLang === 'en' ? 'Fiscal Year' : 'Tahun Buku'}</label><input id="shuYear" value="${escapeHtml(db.shuConfig.year || db.settings.year)}"></div>
       <div class="field"><label>${appLang === 'en' ? 'Capital Share (Rp)' : 'Jasa Modal (Rp)'}</label><input id="shuModalAmt" type="number" value="250000"></div>
       <div class="field"><label>${appLang === 'en' ? 'Business Share (Rp)' : 'Jasa Usaha (Rp)'}</label><input id="shuUsahaAmt" type="number" value="150000"></div>
@@ -4796,7 +4838,7 @@ async function saveShu() {
   const jasaModal = Number(document.getElementById('shuModalAmt').value) || 0;
   const jasaUsaha = Number(document.getElementById('shuUsahaAmt').value) || 0;
   const total = jasaModal + jasaUsaha;
-  if (!memberName || total <= 0) return toast('Nama anggota dan nominal SHU wajib diisi.');
+  if (!memberName || total <= 0) return toast('Pilih nama anggota dan isi nominal SHU.');
 
   const matchedMem = (db.members || []).find(m => normKey(m.name) === normKey(memberName));
   const resolvedMemberId = (matchedMem && isValidUuid(matchedMem.id)) ? matchedMem.id : null;
@@ -4846,7 +4888,6 @@ async function saveShu() {
   render();
   toast('Data SHU berhasil disimpan.');
 }
-
 function getFinancialComputed() {
   const kasMasuk = db.cash.filter(c => c.type === 'Masuk').reduce((a, b) => a + (Number(b.amount) || 0), 0);
   const kasKeluar = db.cash.filter(c => c.type === 'Keluar').reduce((a, b) => a + (Number(b.amount) || 0), 0);
