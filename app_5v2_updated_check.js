@@ -1404,20 +1404,43 @@ async function syncAllToGoogleSheets(silent = false, extraAction = 'sync_all') {
       synced_at: new Date().toISOString()
     };
 
-    // Jika melewati Edge Function 'sync-to-sheet' dan autoSync aktif
+    let sentOk = false;
+
     if (sheetsConfig.autoSync && typeof callEdgeFunction === 'function') {
-      try {
-        await callEdgeFunction(
-          'sync-to-sheet',
-          bulkBody,
-          sheetsConfig.secret || ''
-        );
-        if (!silent) toast(appLang === 'en' ? 'Synced to Google Sheets!' : 'Berhasil sinkron ke Google Sheets!');
-        return true;
-      } catch (edgeErr) {
-        console.warn('Edge sync_all gagal, mencoba kirim langsung ke Apps Script:', edgeErr.message);
-      }
+      await callEdgeFunction(
+        'sync-to-sheet',
+        bulkBody,
+        sheetsConfig.secret || ''
+      );
+      sentOk = true;
+    } else if (sheetsConfig.url) {
+      await fetch(sheetsConfig.url, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(bulkBody)
+      });
+      sentOk = true;
     }
+
+    if (sentOk) {
+      const nowLabel = new Date().toLocaleString('id-ID');
+      sheetsConfig.lastSync = nowLabel;
+      if (typeof saveSheetsConfig === 'function') {
+        try { saveSheetsConfig(); } catch (_) {}
+      }
+      if (!silent) toast(appLang === 'en' ? 'Synced to Google Sheets!' : 'Berhasil sinkron ke Google Sheets!');
+      if (typeof render === 'function') render();
+      return true;
+    }
+
+    return false;
+  } catch (err) {
+    console.error('Gagal syncAllToGoogleSheets:', err);
+    if (!silent) toast('Gagal sinkron ke Google Sheets: ' + (err.message || err));
+    return false;
+  }
+}
 
     // Fallback langsung ke URL Google Apps Script
     await fetch(sheetsConfig.url, {
