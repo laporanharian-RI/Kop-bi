@@ -1478,7 +1478,7 @@ async function syncEventToGoogleSheets(actionName, eventPayload) {
           status: u.status
         }))
       }
-    };
+    
     const sep = sheetsConfig.url.includes('?') ? '&' : '?';
     const targetUrl = sheetsConfig.secret
       ? `${sheetsConfig.url}${sep}secret=${encodeURIComponent(sheetsConfig.secret)}`
