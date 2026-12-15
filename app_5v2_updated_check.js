@@ -4890,6 +4890,7 @@ async function saveShu() {
   render();
   toast('Data SHU berhasil disimpan.');
 }
+
 async function calculateShuForAllMembers(opts = {}) {
   const year = String(
     opts.year ||
@@ -4899,12 +4900,24 @@ async function calculateShuForAllMembers(opts = {}) {
     '2026'
   ).trim();
 
-  const totalShuPool = Number(
+  const rawPoolInput =
     opts.totalShuPool ??
     document.getElementById('shuTotalPool')?.value ??
     db.shuConfig?.totalShu ??
-    0
-  );
+    0;
+  const totalShuPool = Number(String(rawPoolInput).replace(/[^\d.-]/g, '')) || 0;
+
+  const rawModalInput =
+    opts.jasaModal ??
+    document.getElementById('shuModalAmt')?.value ??
+    0;
+  const manualModal = Number(String(rawModalInput).replace(/[^\d.-]/g, '')) || 0;
+
+  const rawUsahaInput =
+    opts.jasaUsaha ??
+    document.getElementById('shuUsahaAmt')?.value ??
+    0;
+  const manualUsaha = Number(String(rawUsahaInput).replace(/[^\d.-]/g, '')) || 0;
 
   const modalPct = Number(opts.jasaModalPct ?? db.shuConfig?.jasaModalPct ?? 40);
   const usahaPct = Number(opts.jasaUsahaPct ?? db.shuConfig?.jasaUsahaPct ?? 35);
@@ -4918,7 +4931,6 @@ async function calculateShuForAllMembers(opts = {}) {
     return [];
   }
 
-  // Hitung total simpanan terverifikasi & total pinjaman disetujui per anggota
   const memberMetrics = membersList.map(m => {
     const memberName = mapLegacyMemberName(String(m.name || m.fullName || '').trim());
     const key = normKey(memberName);
@@ -4945,12 +4957,8 @@ async function calculateShuForAllMembers(opts = {}) {
   const grandSavings = memberMetrics.reduce((sum, x) => sum + x.savingsTotal, 0);
   const grandLoans = memberMetrics.reduce((sum, x) => sum + x.loansTotal, 0);
 
-  // Jika user memasukkan total dana SHU koperasi, bagi proporsional; jika 0, pakai nilai default/manual per anggota
   const poolModal = totalShuPool > 0 ? (totalShuPool * modalPct) / 100 : 0;
   const poolUsaha = totalShuPool > 0 ? (totalShuPool * usahaPct) / 100 : 0;
-
-  const manualModal = Number(opts.jasaModal ?? document.getElementById('shuModalAmt')?.value ?? 0) || 0;
-  const manualUsaha = Number(opts.jasaUsaha ?? document.getElementById('shuUsahaAmt')?.value ?? 0) || 0;
 
   if (!Array.isArray(db.shu)) db.shu = [];
 
@@ -4966,15 +4974,31 @@ async function calculateShuForAllMembers(opts = {}) {
       jasaUsaha = grandLoans > 0
         ? Math.round((item.loansTotal / grandLoans) * poolUsaha)
         : Math.round(poolUsaha / memberMetrics.length);
+    } else if (manualModal > 0 || manualUsaha > 0) {
+      // Jika user mengisi Jasa Modal / Jasa Usaha di form, bagi proporsional sesuai simpanan/pinjaman atau rata jika belum ada transaksi
+      jasaModal = manualModal > 0
+        ? (grandSavings > 0
+            ? Math.round((item.savingsTotal / grandSavings) * manualModal)
+            : Math.round(manualModal / memberMetrics.length))
+        : 0;
+
+      jasaUsaha = manualUsaha > 0
+        ? (grandLoans > 0
+            ? Math.round((item.loansTotal / grandLoans) * manualUsaha)
+            : Math.round(manualUsaha / memberMetrics.length))
+        : 0;
     } else {
-      // Fallback bila tidak memakai total pool koperasi: bagi rata atau pakai nominal input
-      jasaModal = manualModal > 0 ? Math.round(manualModal / memberMetrics.length) : 0;
-      jasaUsaha = manualUsaha > 0 ? Math.round(manualUsaha / memberMetrics.length) : 0;
+      // Fallback otomatis bila pool & input kosong: gunakan proporsi simpanan & pinjaman anggota (atau nominal dasar jika transaksi juga 0)
+      jasaModal = grandSavings > 0
+        ? Math.round((item.savingsTotal / grandSavings) * 1000000)
+        : 100000;
+      jasaUsaha = grandLoans > 0
+        ? Math.round((item.loansTotal / grandLoans) * 500000)
+        : 50000;
     }
 
     const total = jasaModal + jasaUsaha;
 
-    // Cek apakah sudah ada record SHU untuk anggota & tahun buku yang sama agar tidak dobel
     const existing = db.shu.find(
       r => normKey(r.memberName) === normKey(item.memberName) && String(r.year) === year
     );
