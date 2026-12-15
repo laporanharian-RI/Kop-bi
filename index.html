@@ -399,13 +399,26 @@ td b{font-size:10.5px}
 .doc-sum-box strong{display:block;margin-top:3px;font-size:13.5px;font-weight:800;color:#5b21b6;word-break:break-word}
 .doc-table{width:100%;border-collapse:collapse;margin-bottom:20px;font-size:11px;min-width:560px}
 .doc-table th{background:#6d28d9;color:#fff;text-align:left;padding:8px 10px;font-weight:700;border:1px solid #6d28d9;white-space:nowrap}
-.doc-table td{padding:7px 10px;border:1px solid #ece8fa;color:var(--ink);vertical-align:top}
+.doc-table td{padding:7px 10px;border-bottom:1px solid #ece8fa;color:var(--ink);vertical-align:top}
 .doc-table tr:nth-child(even) td{background:#faf9ff}
 .doc-table td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .doc-sign-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px;text-align:center;font-size:11px;color:var(--muted)}
 .doc-sign-line{margin-top:46px;border-top:1px solid #6d6988;padding-top:5px;font-weight:700;color:var(--ink)}
 
 </style>
+<script>
+window.__kbiPendingLoginEvent = null;
+window.__kbiFlushLoginQueue = function() {
+  if (typeof window.handleLogin === 'function' && window.__kbiPendingLoginEvent) {
+    var pendingEv = window.__kbiPendingLoginEvent;
+    window.__kbiPendingLoginEvent = null;
+    try { window.handleLogin(pendingEv); } catch (_) {}
+  }
+};
+window.addEventListener('DOMContentLoaded', function() {
+  window.__kbiFlushLoginQueue();
+});
+</script>
 </head>
 <body>
 <div class="login-screen show" id="loginScreen">
@@ -440,7 +453,7 @@ td b{font-size:10.5px}
       <p class="sub-login">Maksimal 3 kali percobaan sandi untuk menjaga keamanan akun.</p>
       <div class="login-error" id="loginError">Email atau password tidak sesuai.</div>
 
-      <form id="loginForm" action="javascript:void(0)" onsubmit="if(typeof window.handleLogin==='function'){window.handleLogin(event);}else if(window.__kbiScriptLoadFailed){var e=document.getElementById('loginError');if(e){e.textContent='Skrip sistem belum termuat. Muat ulang halaman.';e.style.display='block';}}else{var e=document.getElementById('loginError');if(e){e.textContent='Sedang memuat skrip sistem, silakan coba tekan Masuk lagi.';e.style.display='block';}}return false;">
+      <form id="loginForm" action="javascript:void(0)" onsubmit="if(typeof window.handleLogin==='function'){window.handleLogin(event);}else if(window.__kbiScriptLoadFailed){var e=document.getElementById('loginError');if(e){e.textContent='Skrip sistem belum termuat. Muat ulang halaman.';e.style.display='block';}}else{window.__kbiPendingLoginEvent=event;var b=document.getElementById('loginSubmitBtn');if(b){b.disabled=true;b.textContent='Memuat sistem...';}var e=document.getElementById('loginError');if(e){e.style.display='none';}}return false;">
         <div class="field" style="margin-bottom:12px">
           <label for="loginIdentifier">Email / ID Anggota</label>
           <input id="loginIdentifier" type="text" placeholder="Masukkan email atau ID Anda" required autocomplete="username">
@@ -536,7 +549,7 @@ td b{font-size:10.5px}
 </div>
 <div class="toast" id="toast"></div>
 
-<script src="app_5v2_updated_check.js?v=20261214-" onerror="window.__kbiScriptLoadFailed=true"></script>
+<script defer src="app_5v2_updated_check.js?v=20261215-1" onload="if(typeof window.__kbiFlushLoginQueue==='function')window.__kbiFlushLoginQueue();" onerror="window.__kbiScriptLoadFailed=true;var b=document.getElementById('loginSubmitBtn');if(b){b.disabled=false;b.textContent='Masuk →';}"></script>
 <script>
 if ("serviceWorker" in navigator) {
   let swRefreshing = false;
