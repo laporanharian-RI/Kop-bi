@@ -193,6 +193,7 @@ function validatePhotoProofCount() {
   return true;
 }
 
+
 async function registerPhotoProofArchive({ title, category, docProofType, owner, date, refId, photos }) {
   if (!Array.isArray(photos) || !photos.length) return;
   if (!Array.isArray(db.documents)) db.documents = [];
@@ -230,8 +231,9 @@ async function registerPhotoProofArchive({ title, category, docProofType, owner,
         photos: docObj.photos,
         status: docObj.status
       }, { onConflict: 'id' });
+
       if (error) {
-        await sb.from('documents').upsert({
+        const retry = await sb.from('documents').upsert({
           id: docObj.id,
           number: docObj.number,
           date: docObj.date,
@@ -241,12 +243,18 @@ async function registerPhotoProofArchive({ title, category, docProofType, owner,
           photos: docObj.photos,
           status: docObj.status
         }, { onConflict: 'id' });
+        if (retry.error) {
+          console.error('Gagal upsert dokumen ke Supabase:', retry.error.message);
+          toast('Arsip tersimpan lokal, cek tabel documents Supabase: ' + retry.error.message);
+        }
       }
-    } catch (_) {}
+    } catch (err) {
+      console.error('Error simpan dokumen ke Supabase:', err);
+    }
   }
+
   pushRecordToEdgeSheets('INSERT', 'documents', docObj);
 }
-
 
 function openPhotoProofViewer(title, photosJsonEncoded) {
   let photos = [];
@@ -3854,7 +3862,7 @@ async function saveSaving() {
     }
   }
 
-  registerPhotoProofArchive({
+  await registerPhotoProofArchive({
     title: `${docProofType} — ${mem.name} (${money(amount)})`,
     category: 'Dokumen Simpanan Anggota',
     docProofType,
@@ -3995,7 +4003,7 @@ async function saveLoan() {
   const obj = { id: loanId, code, memberId: mem.id, memberName: mem.name, amount, tenor, margin, purpose, docProofType, date: today(), photos, status };
   db.loans.unshift(obj);
 
-  registerPhotoProofArchive({
+  await registerPhotoProofArchive({
     title: `${docProofType} (${code}) — ${mem.name} (${money(amount)})`,
     category: 'Dokumen Pinjaman dan Angsuran',
     docProofType,
@@ -4404,7 +4412,7 @@ async function saveCash() {
   };
   db.cash.unshift(obj);
 
-  registerPhotoProofArchive({
+  await registerPhotoProofArchive({
     title: `${docProofType} — ${descVal} (${money(amount)})`,
     category: 'Dokumen Kas dan Keuangan',
     docProofType,
@@ -5438,6 +5446,58 @@ async function syncDocumentsNow() {
     toast('Terjadi kesalahan saat sinkron dokumen.');
   }
 }
+async function pushLocalDocumentsToSupabase() {
+  if (!sb || usingDemo) return toast('Supabase belum aktif.');
+  const docs = Array.isArray(db.documents) ? db.documents : [];
+  if (!docs.length) return toast('Tidak ada arsip dokumen untuk dikirim.');
+
+  let sukses = 0;
+  let gagal = 0;
+
+  for (const d of docs) {
+    const validId = isValidUuid(d.id) ? d.id : generateUuid();
+    d.id = validId;
+    try {
+      const { error } = await sb.from('documents').upsert({
+        id: d.id,
+        ref_id: d.refId || null,
+        doc_number: d.number || 'DOC',
+        number: d.number || 'DOC',
+        doc_date: d.date || today(),
+        date: d.date || today(),
+        title: d.title || 'Dokumen Koperasi',
+        owner: d.owner || 'Umum / Organisasi',
+        member_name: d.owner || 'Umum / Organisasi',
+        category: d.category || 'Organisasi',
+        doc_proof_type: d.docProofType || d.title || '-',
+        photos: Array.isArray(d.photos) ? d.photos : [],
+        status: d.status || 'Terlampir'
+      }, { onConflict: 'id' });
+
+      if (error) {
+        const retry = await sb.from('documents').upsert({
+          id: d.id,
+          number: d.number || 'DOC',
+          date: d.date || today(),
+          title: d.title || 'Dokumen Koperasi',
+          owner: d.owner || 'Umum / Organisasi',
+          category: d.category || 'Organisasi',
+          photos: Array.isArray(d.photos) ? d.photos : [],
+          status: d.status || 'Terlampir'
+        }, { onConflict: 'id' });
+        if (retry.error) gagal++;
+        else sukses++;
+      } else {
+        sukses++;
+      }
+    } catch (_) {
+      gagal++;
+    }
+  }
+
+  saveLocal();
+  toast(`Upload ke Supabase selesai: ${sukses} berhasil${gagal ? ', ' + gagal + ' gagal' : ''}.`);
+}
 
 function documents() {
   const u = getActiveUser();
@@ -5458,6 +5518,8 @@ function documents() {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button type="button" class="btn" onclick="syncDocumentsNow()">↻ Muat Ulang Dokumen</button>
+        <button type="button" class="btn" onclick="pushLocalDocumentsToSupabase()">⬆ Upload Arsip ke Supabase</button>
+
         ${canManageDocs ? `<button type="button" class="btn primary" onclick="docModal()">${appLang === 'en' ? '+ Add Document / Photo Proof' : '+ Buat Surat / Unggah Bukti Foto'}</button>` : ''}
       </div>
     </div>
