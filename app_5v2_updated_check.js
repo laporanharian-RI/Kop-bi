@@ -1277,19 +1277,74 @@ async function callEdgeFunction(fnName, payload, extraHeaders = {}) {
   return { ok: true, data: json, status: res.status };
 }
 
+function preparePhotosForSheets(photos) {
+  if (!Array.isArray(photos) || !photos.length) return [];
+  return photos.slice(0, 3).map((item, idx) => {
+    if (typeof item === 'string') {
+      return {
+        index: idx + 1,
+        url: item.startsWith('http') ? item : '',
+        data_url: item.startsWith('data:image') ? item : '',
+        name: `bukti_${idx + 1}.jpg`
+      };
+    }
+    if (item && typeof item === 'object') {
+      const src = item.url || item.publicUrl || item.dataUrl || item.data_url || item.base64 || '';
+      return {
+        index: idx + 1,
+        url: String(src).startsWith('http') ? String(src) : '',
+        data_url: String(src).startsWith('data:image') ? String(src) : '',
+        name: item.name || item.fileName || `bukti_${idx + 1}.jpg`
+      };
+    }
+    return { index: idx + 1, url: '', data_url: '', name: `bukti_${idx + 1}.jpg` };
+  });
+}
+
+function normalizePayloadForSheets(table, record) {
+  if (!record || typeof record !== 'object') return record;
+  if (table === 'documents') {
+    const photosArr = Array.isArray(record.photos) ? record.photos : [];
+    const preparedPhotos = preparePhotosForSheets(photosArr);
+    const directUrls = preparedPhotos.map(p => p.url).filter(Boolean);
+    return {
+      ...record,
+      id: record.id || '',
+      ref_id: record.refId || record.ref_id || '',
+      doc_number: record.number || record.doc_number || '',
+      number: record.number || record.doc_number || '',
+      doc_date: record.date || record.doc_date || '',
+      date: record.date || record.doc_date || '',
+      title: record.title || '',
+      owner: record.owner || record.member_name || '',
+      member_name: record.owner || record.member_name || '',
+      category: record.category || '',
+      doc_proof_type: record.docProofType || record.doc_proof_type || '',
+      status: record.status || 'Terlampir',
+      photo_count: photosArr.length,
+      has_photos: photosArr.length > 0,
+      photo_urls: directUrls.join(' | '),
+      photos: preparedPhotos
+    };
+  }
+  return record;
+}
+
 async function pushRecordToEdgeSheets(type, table, record) {
   if (!sheetsConfig.autoSync) return;
+  const cleanRecord = normalizePayloadForSheets(table, record);
   try {
     await callEdgeFunction(
       'sync-to-sheet',
-      { type, table, record },
-      { 'x-kbi-sync-secret': sheetsConfig.secret || '' }
+      { type, table, record: cleanRecord },
+      sheetsConfig.secret || ''
     );
   } catch (err) {
     console.warn('Fallback sinkronisasi Apps Script langsung:', err.message);
     triggerAutoSheetSync(`${table}_${type}`);
   }
 }
+
 
 async function syncAdminUsersFromEdge() {
   if (!sb || usingDemo || !isSuperAdmin()) return;
