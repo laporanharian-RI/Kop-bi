@@ -806,7 +806,15 @@ function normalizeLoadedRecords() {
       }
     }
   });
-
+  const seenUserKeys = new Set();
+  db.localUsers = (db.localUsers || []).filter(u => {
+    const em = String(u.email || '').trim().toLowerCase();
+    const uid = String(u.id || '').trim();
+    const dedupeKey = em ? `email:${em}` : `id:${uid}`;
+    if (!dedupeKey || seenUserKeys.has(dedupeKey)) return false;
+    seenUserKeys.add(dedupeKey);
+    return true;
+  });
   saveLocal();
 }
 normalizeLoadedRecords();
@@ -5707,52 +5715,99 @@ function openCreateUserModal() {
     </div>
     <div class="modal-actions">
       <button type="button" class="btn" onclick="closeModal()">Batal</button>
-      <button type="button" class="btn primary" onclick="createNewUserAccount()">Buat Akun</button>
+      <button type="button" id="btnCreateUserSubmit" class="btn primary" onclick="createNewUserAccount()">Buat Akun</button>
     </div>
   `);
 }
 
+let _isCreatingUser = false;
+
 async function createNewUserAccount() {
+  if (_isCreatingUser) return;
+
   const fullName = (document.getElementById('nuName')?.value || '').trim();
   const email = (document.getElementById('nuEmail')?.value || '').trim().toLowerCase();
   const password = (document.getElementById('nuPass')?.value || '').trim();
   const role = normalizeRole(document.getElementById('nuRole')?.value || 'Anggota');
   if (!fullName || !email || password.length < 6) return toast('Nama, email, dan password (min 6 karakter) wajib diisi.');
 
-  let createdId = generateUuid();
-  if (sb && !usingDemo) {
-    try {
-      const res = await callEdgeFunction('create-user', { email, password, full_name: fullName, role });
-      if (res.data?.user?.id) createdId = res.data.user.id;
-    } catch (err) {
-      toast('Catatan Edge Function: ' + err.message);
-    }
-    try {
-      await sb.from('profiles').upsert({
-        id: createdId,
-        email,
-        full_name: fullName,
-        role,
-        status: 'Aktif'
-      }, { onConflict: 'id' });
-    } catch (_) {}
+  const alreadyExists = (db.localUsers || []).some(
+    u => u.status !== 'Dihapus' && String(u.email || '').trim().toLowerCase() === email
+  );
+  if (alreadyExists) {
+    return toast(`Akun dengan email ${email} sudah terdaftar.`);
   }
 
-  db.localUsers.push({
-    id: createdId,
-    memberNo: 'USR-' + String(db.localUsers.length + 1).padStart(2, '0'),
-    fullName,
-    email,
-    password,
-    role,
-    status: 'Aktif',
-    isRemote: true
-  });
-  saveLocal();
-  writeAudit('Buat Akun', `${fullName} (${email}) sebagai ${role}`);
-  closeModal();
-  render();
-  toast(`Akun ${fullName} (${role}) berhasil dibuat.`);
+  _isCreatingUser = true;
+  const submitBtn = document.getElementById('btnCreateUserSubmit');
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Menyimpan...';
+  }
+
+  try {
+    let createdId = generateUuid();
+    if (sb && !usingDemo) {
+      try {
+        const res = await callEdgeFunction('create-user', { email, password, full_name: fullName, role });
+        if (res.data?.user?.id) createdId = res.data.user.id;
+      } catch (err) {
+        toast('Catatan Edge Function: ' + err.message);
+      }
+
+      try {
+        const { data: existingProf } = await sb
+          .from('profiles')
+          .select('id')
+          .ilike('email', email)
+          .maybeSingle();
+        if (existingProf?.id) createdId = existingProf.id;
+
+        await sb.from('profiles').upsert({
+          id: createdId,
+          email,
+          full_name: fullName,
+          role,
+          status: 'Aktif'
+        }, { onConflict: 'id' });
+      } catch (_) {}
+    }
+
+    const existingIdx = (db.localUsers || []).findIndex(
+      u => u.id === createdId || String(u.email || '').trim().toLowerCase() === email
+    );
+    const userRecord = {
+      id: createdId,
+      memberNo: existingIdx >= 0
+        ? db.localUsers[existingIdx].memberNo
+        : 'USR-' + String(db.localUsers.length + 1).padStart(2, '0'),
+      fullName,
+      email,
+      password,
+      role,
+      status: 'Aktif',
+      isRemote: true
+    };
+
+    if (existingIdx >= 0) {
+      db.localUsers[existingIdx] = { ...db.localUsers[existingIdx], ...userRecord };
+    } else {
+      db.localUsers.push(userRecord);
+    }
+
+    normalizeLoadedRecords();
+    saveLocal();
+    writeAudit('Buat Akun', `${fullName} (${email}) sebagai ${role}`);
+    closeModal();
+    render();
+    toast(`Akun ${fullName} (${role}) berhasil dibuat.`);
+  } finally {
+    _isCreatingUser = false;
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Buat Akun';
+    }
+  }
 }
 
 async function updateUserRole(userId, newRole) {
