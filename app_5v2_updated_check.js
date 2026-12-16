@@ -2564,71 +2564,29 @@ window._handleLoginCore = async function(e) {
   let authNetworkError = false;
   let invalidCredentials = false;
 
-  if (sb && !usingDemo && identRaw.includes('@')) {
-      let profileActive = false;
+  try {
+    if (sb && !usingDemo && identRaw.includes('@')) {
       try {
-        const preProf = await withTimeout(
-          sb.from('profiles').select('status').ilike('email', key).maybeSingle(),
-          3000
-        );
-        if (!preProf.error && preProf.data && String(preProf.data.status || '').toLowerCase() === 'aktif') {
-          profileActive = true;
-          if (localMatch) localMatch.status = 'Aktif';
-          db.failedLoginAttempts = db.failedLoginAttempts || {};
-          db.failedLoginAttempts[key] = 0;
+        const lockCheck = await withTimeout(sb.rpc('check_login_lockout', { p_email: key }), 3500);
+        if (!lockCheck.error && lockCheck.data && lockCheck.data.is_locked) {
+          showErr('Akun terkunci (Nonaktif) karena 3x kesalahan password. Hubungi Super Admin.');
+          return false;
         }
       } catch (_) {}
 
-      if (!profileActive) {
-        try {
-          const lockCheck = await withTimeout(sb.rpc('check_login_lockout', { p_email: key }), 3500);
-          if (!lockCheck.error && lockCheck.data && lockCheck.data.is_locked) {
-            showErr('Akun terkunci (Nonaktif) karena 3x kesalahan password. Hubungi Super Admin.');
-            return false;
-          }
-        } catch (_) {}
-      }
-
-try {
-        let { data, error } = await withTimeout(sb.auth.signInWithPassword({ email: key, password: passRaw }), 4500);
-        let authenticatedUser = null;
-        let prof = null;
-
+      try {
+        const { data, error } = await withTimeout(sb.auth.signInWithPassword({ email: key, password: passRaw }), 6500);
         if (!error && data && data.user) {
-          authenticatedUser = data.user;
-        } else {
+          let prof = null;
           try {
-            const pCheck = await withTimeout(
-              sb.from('profiles').select('*').ilike('email', key).maybeSingle(),
-              2500
-            );
-            if (!pCheck.error && pCheck.data) {
-              prof = pCheck.data;
-              const storedPwd = String(pCheck.data.password || pCheck.data.temp_password || '');
-              if (storedPwd && storedPwd === passRaw) {
-                authenticatedUser = {
-                  id: pCheck.data.id,
-                  email: pCheck.data.email || key,
-                  user_metadata: { full_name: pCheck.data.full_name || '' }
-                };
-                error = null;
-              }
-            }
+            const pRes = await withTimeout(sb.from('profiles').select('*').eq('id', data.user.id).maybeSingle(), 3500);
+            if (!pRes.error) prof = pRes.data;
           } catch (_) {}
-        }
 
-        if (!error && authenticatedUser) {
-          if (!prof) {
-            try {
-              const pRes = await withTimeout(sb.from('profiles').select('*').eq('id', authenticatedUser.id).maybeSingle(), 2500);
-              if (!pRes.error) prof = pRes.data;
-            } catch (_) {}
-          }
-
-          const sbEmailKey = String(authenticatedUser.email || key).trim().toLowerCase();
+          const sbEmailKey = String(data.user.email || key).trim().toLowerCase();
           const isSbDeleted = (Array.isArray(db.deletedUsers) ? db.deletedUsers : []).some(d =>
             (d.email && String(d.email).trim().toLowerCase() === sbEmailKey) ||
-            (d.id && String(d.id) === String(authenticatedUser.id))
+            (d.id && String(d.id) === String(data.user.id))
           );
           if (isSbDeleted || (prof && prof.status === 'Dihapus')) {
             try { await sb.auth.signOut(); } catch (_) {}
@@ -2642,31 +2600,18 @@ try {
           }
 
           const userObj = {
-            id: authenticatedUser.id,
+            id: data.user.id,
             memberNo: (prof && prof.member_no) || 'USR-01',
-            fullName: mapLegacyMemberName((prof && prof.full_name) || authenticatedUser.user_metadata?.full_name || key.split('@')[0]),
-            email: authenticatedUser.email || key,
+            fullName: mapLegacyMemberName((prof && prof.full_name) || data.user.user_metadata?.full_name || key.split('@')[0]),
+            email: data.user.email || key,
             role: normalizeRole((prof && prof.role) || (key === 'laporanharian1234@gmail.com' ? 'Super Admin' : 'Anggota')),
             status: 'Aktif',
             isRemote: true
           };
           db.failedLoginAttempts = db.failedLoginAttempts || {};
           db.failedLoginAttempts[key] = 0;
-          if (localMatch) {
-            localMatch.status = 'Aktif';
-            localMatch.password = passRaw;
-          }
           saveLocal();
-          if (submitBtn) {
-            submitBtn.disabled = false;
-            submitBtn.textContent = 'Masuk →';
-          }
-          try {
-            showAppForUser(userObj);
-          } catch (uiErr) {
-            console.error('Error showAppForUser:', uiErr);
-            if (typeof go === 'function') go('dashboard');
-          }
+          showAppForUser(userObj);
           toast('Berhasil masuk sebagai ' + userObj.fullName);
           return false;
         }
@@ -2688,6 +2633,7 @@ try {
     } else {
       invalidCredentials = true;
     }
+
     if (authNetworkError) {
       showErr('Koneksi ke server Supabase lambat atau terputus. Pastikan internet stabil lalu coba tekan Masuk kembali.');
       return false;
