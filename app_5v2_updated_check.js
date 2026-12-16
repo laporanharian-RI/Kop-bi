@@ -2564,15 +2564,30 @@ window._handleLoginCore = async function(e) {
   let authNetworkError = false;
   let invalidCredentials = false;
 
-  try {
-    if (sb && !usingDemo && identRaw.includes('@')) {
+  if (sb && !usingDemo && identRaw.includes('@')) {
+      let profileActive = false;
       try {
-        const lockCheck = await withTimeout(sb.rpc('check_login_lockout', { p_email: key }), 3500);
-        if (!lockCheck.error && lockCheck.data && lockCheck.data.is_locked) {
-          showErr('Akun terkunci (Nonaktif) karena 3x kesalahan password. Hubungi Super Admin.');
-          return false;
+        const preProf = await withTimeout(
+          sb.from('profiles').select('status').ilike('email', key).maybeSingle(),
+          3000
+        );
+        if (!preProf.error && preProf.data && String(preProf.data.status || '').toLowerCase() === 'aktif') {
+          profileActive = true;
+          if (localMatch) localMatch.status = 'Aktif';
+          db.failedLoginAttempts = db.failedLoginAttempts || {};
+          db.failedLoginAttempts[key] = 0;
         }
       } catch (_) {}
+
+      if (!profileActive) {
+        try {
+          const lockCheck = await withTimeout(sb.rpc('check_login_lockout', { p_email: key }), 3500);
+          if (!lockCheck.error && lockCheck.data && lockCheck.data.is_locked) {
+            showErr('Akun terkunci (Nonaktif) karena 3x kesalahan password. Hubungi Super Admin.');
+            return false;
+          }
+        } catch (_) {}
+      }
 
       try {
         let { data, error } = await withTimeout(sb.auth.signInWithPassword({ email: key, password: passRaw }), 6500);
@@ -2609,10 +2624,11 @@ window._handleLoginCore = async function(e) {
               if (!pRes.error) prof = pRes.data;
             } catch (_) {}
           }
-          const sbEmailKey = String(data.user.email || key).trim().toLowerCase();
+
+          const sbEmailKey = String(authenticatedUser.email || key).trim().toLowerCase();
           const isSbDeleted = (Array.isArray(db.deletedUsers) ? db.deletedUsers : []).some(d =>
             (d.email && String(d.email).trim().toLowerCase() === sbEmailKey) ||
-            (d.id && String(d.id) === String(data.user.id))
+            (d.id && String(d.id) === String(authenticatedUser.id))
           );
           if (isSbDeleted || (prof && prof.status === 'Dihapus')) {
             try { await sb.auth.signOut(); } catch (_) {}
@@ -2626,16 +2642,20 @@ window._handleLoginCore = async function(e) {
           }
 
           const userObj = {
-            id: data.user.id,
+            id: authenticatedUser.id,
             memberNo: (prof && prof.member_no) || 'USR-01',
-            fullName: mapLegacyMemberName((prof && prof.full_name) || data.user.user_metadata?.full_name || key.split('@')[0]),
-            email: data.user.email || key,
+            fullName: mapLegacyMemberName((prof && prof.full_name) || authenticatedUser.user_metadata?.full_name || key.split('@')[0]),
+            email: authenticatedUser.email || key,
             role: normalizeRole((prof && prof.role) || (key === 'laporanharian1234@gmail.com' ? 'Super Admin' : 'Anggota')),
             status: 'Aktif',
             isRemote: true
           };
           db.failedLoginAttempts = db.failedLoginAttempts || {};
           db.failedLoginAttempts[key] = 0;
+          if (localMatch) {
+            localMatch.status = 'Aktif';
+            localMatch.password = passRaw;
+          }
           saveLocal();
           showAppForUser(userObj);
           toast('Berhasil masuk sebagai ' + userObj.fullName);
@@ -2659,7 +2679,6 @@ window._handleLoginCore = async function(e) {
     } else {
       invalidCredentials = true;
     }
-
     if (authNetworkError) {
       showErr('Koneksi ke server Supabase lambat atau terputus. Pastikan internet stabil lalu coba tekan Masuk kembali.');
       return false;
