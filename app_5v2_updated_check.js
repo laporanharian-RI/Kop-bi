@@ -2589,8 +2589,8 @@ window._handleLoginCore = async function(e) {
         } catch (_) {}
       }
 
-      try {
-        let { data, error } = await withTimeout(sb.auth.signInWithPassword({ email: key, password: passRaw }), 6500);
+try {
+        let { data, error } = await withTimeout(sb.auth.signInWithPassword({ email: key, password: passRaw }), 4500);
         let authenticatedUser = null;
         let prof = null;
 
@@ -2600,7 +2600,7 @@ window._handleLoginCore = async function(e) {
           try {
             const pCheck = await withTimeout(
               sb.from('profiles').select('*').ilike('email', key).maybeSingle(),
-              3500
+              2500
             );
             if (!pCheck.error && pCheck.data) {
               prof = pCheck.data;
@@ -2620,7 +2620,7 @@ window._handleLoginCore = async function(e) {
         if (!error && authenticatedUser) {
           if (!prof) {
             try {
-              const pRes = await withTimeout(sb.from('profiles').select('*').eq('id', authenticatedUser.id).maybeSingle(), 3500);
+              const pRes = await withTimeout(sb.from('profiles').select('*').eq('id', authenticatedUser.id).maybeSingle(), 2500);
               if (!pRes.error) prof = pRes.data;
             } catch (_) {}
           }
@@ -2657,7 +2657,16 @@ window._handleLoginCore = async function(e) {
             localMatch.password = passRaw;
           }
           saveLocal();
-          showAppForUser(userObj);
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Masuk →';
+          }
+          try {
+            showAppForUser(userObj);
+          } catch (uiErr) {
+            console.error('Error showAppForUser:', uiErr);
+            if (typeof go === 'function') go('dashboard');
+          }
           toast('Berhasil masuk sebagai ' + userObj.fullName);
           return false;
         }
