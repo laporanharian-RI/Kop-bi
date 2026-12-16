@@ -4748,9 +4748,7 @@ function shu() {
         <h2>${isMember ? (appLang === 'en' ? 'My SHU Share' : 'SHU Saya') : t('navShu')}</h2>
         <p>${appLang === 'en' ? 'Annual Surplus distribution based on member savings & loan participation.' : 'Pembagian Sisa Hasil Usaha (SHU) anggota berdasarkan partisipasi simpanan & pinjaman.'}</p>
       </div>
-      ${canManageShu ? `<button class="btn primary" onclick="shuModal()">${appLang === 'en' ? '+ Calculate / Add SHU' : '+ Hitung / Input SHU'}</button><button class="btn primary" onclick="calculateShuForAllMembers({ year: document.getElementById('shuYear')?.value || '2026' })">
-  Hitung SHU Semua Anggota
-</button>` : ''}
+      ${canManageShu ? `<button class="btn primary" onclick="shuModal()">${appLang === 'en' ? '+ Calculate / Add SHU' : '+ Hitung / Input SHU'}</button>` : ''}
     </div>
     <div class="subcards">
       <div class="mini-card"><small>${appLang === 'en' ? 'TOTAL DISTRIBUTED SHU' : 'TOTAL SHU TERDISTRIBUSI'}</small><b>${money(totalShu)}</b></div>
