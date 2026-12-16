@@ -4811,86 +4811,178 @@ function kbiGetAllShuMembers() {
 }
 
 function shuModal() {
-  const allMembers = kbiGetAllShuMembers();
-  const optionsHtml = allMembers.length
-    ? `<option value="">-- Pilih Anggota (${allMembers.length}) --</option>` +
-      allMembers.map(m => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)}${m.no && m.no !== '-' ? ' (' + escapeHtml(m.no) + ')' : ''}</option>`).join('')
-    : '<option value="">-- Belum ada data anggota --</option>';
+  const membersList = (typeof kbiGetAllShuMembers === 'function')
+    ? kbiGetAllShuMembers()
+    : (Array.isArray(db.members) ? db.members.filter(m => m && m.status !== 'Dihapus' && m.status !== 'Nonaktif') : []);
 
-  openModal(appLang === 'en' ? 'Input SHU Distribution' : 'Input Pembagian SHU Anggota', `
+  const defaultYear = escapeHtml(db.shuConfig?.year || db.settings?.year || '2026');
+  const defaultModal = Number(db.shuConfig?.defaultJasaModal ?? 250000) || 250000;
+  const defaultUsaha = Number(db.shuConfig?.defaultJasaUsaha ?? 150000) || 150000;
+
+  openModal(
+    appLang === 'en' ? 'Calculate All Members SHU' : 'Hitung Pembagian SHU Semua Anggota',
+    `
     <div class="form-grid">
       <div class="field">
-        <label>${t('lblMemberName')}</label>
-        <select id="shuMember">${optionsHtml}</select>
+        <label>${appLang === 'en' ? 'Target Members' : 'Target Anggota'}</label>
+        <input id="shuAllMembersInfo" type="text" value="${membersList.length} ${appLang === 'en' ? 'Active Members (All)' : 'Anggota (Otomatis Semua)'}" readonly>
       </div>
-      <div class="field"><label>${appLang === 'en' ? 'Fiscal Year' : 'Tahun Buku'}</label><input id="shuYear" value="${escapeHtml(db.shuConfig.year || db.settings.year)}"></div>
-      <div class="field"><label>${appLang === 'en' ? 'Capital Share (Rp)' : 'Jasa Modal (Rp)'}</label><input id="shuModalAmt" type="number" value="250000"></div>
-      <div class="field"><label>${appLang === 'en' ? 'Business Share (Rp)' : 'Jasa Usaha (Rp)'}</label><input id="shuUsahaAmt" type="number" value="150000"></div>
+      <div class="field">
+        <label>${appLang === 'en' ? 'Fiscal Year' : 'Tahun Buku'}</label>
+        <input id="shuYear" value="${defaultYear}">
+      </div>
+      <div class="field">
+        <label>${appLang === 'en' ? 'Total Capital Share (Rp)' : 'Total Jasa Modal (Rp)'}</label>
+        <input id="shuModalAmt" type="number" min="0" value="${defaultModal}">
+      </div>
+      <div class="field">
+        <label>${appLang === 'en' ? 'Total Business Share (Rp)' : 'Total Jasa Usaha (Rp)'}</label>
+        <input id="shuUsahaAmt" type="number" min="0" value="${defaultUsaha}">
+      </div>
     </div>
     <div class="modal-actions">
       <button class="btn" onclick="closeModal()">${appLang === 'en' ? 'Cancel' : 'Batal'}</button>
-      <button class="btn primary" onclick="saveShu()">${appLang === 'en' ? 'Save SHU' : 'Simpan SHU'}</button>
+      <button class="btn primary" onclick="saveShu()">${appLang === 'en' ? 'Calculate & Save All' : 'Hitung & Simpan Semua'}</button>
     </div>
-  `);
+  `
+  );
 }
 
 async function saveShu() {
-  const memberName = document.getElementById('shuMember').value.trim();
-  const year = document.getElementById('shuYear').value.trim() || '2026';
-  const jasaModal = Number(document.getElementById('shuModalAmt').value) || 0;
-  const jasaUsaha = Number(document.getElementById('shuUsahaAmt').value) || 0;
-  const total = jasaModal + jasaUsaha;
-  if (!memberName || total <= 0) return toast('Pilih nama anggota dan isi nominal SHU.');
+  const yearEl = document.getElementById('shuYear');
+  const modalEl = document.getElementById('shuModalAmt');
+  const usahaEl = document.getElementById('shuUsahaAmt');
 
-  const matchedMem = (db.members || []).find(m => normKey(m.name) === normKey(memberName));
-  const resolvedMemberId = (matchedMem && isValidUuid(matchedMem.id)) ? matchedMem.id : null;
-  const totalSavingsMember = (db.savings || [])
-    .filter(s => normKey(s.memberName) === normKey(memberName) && kbiIsVerifiedStatus(s.status))
-    .reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
-  const totalLoansMember = (db.loans || [])
-    .filter(l => normKey(l.memberName) === normKey(memberName) && l.status === 'Disetujui')
-    .reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+  const year = String(yearEl?.value || db.shuConfig?.year || db.settings?.year || '2026').trim();
+  const totalJasaModal = Number(String(modalEl?.value ?? 0).replace(/[^\d.-]/g, '')) || 0;
+  const totalJasaUsaha = Number(String(usahaEl?.value ?? 0).replace(/[^\d.-]/g, '')) || 0;
+  const grandTotalPool = totalJasaModal + totalJasaUsaha;
 
-  const obj = {
-    id: generateUuid(),
-    memberId: resolvedMemberId || '',
-    year,
-    memberName,
-    simpananTotal: totalSavingsMember,
-    pinjamanTotal: totalLoansMember,
-    jasaModal,
-    jasaUsaha,
-    total,
-    status: 'Siap Dibagikan'
-  };
+  if (!year || grandTotalPool <= 0) {
+    return toast('Tahun buku serta nominal Jasa Modal atau Jasa Usaha wajib diisi.');
+  }
+
+  const membersList = (typeof kbiGetAllShuMembers === 'function')
+    ? kbiGetAllShuMembers()
+    : (Array.isArray(db.members) ? db.members.filter(m => m && m.status !== 'Dihapus' && m.status !== 'Nonaktif') : []);
+
+  if (!membersList.length) {
+    return toast('Tidak ada data anggota untuk dihitung SHU-nya.');
+  }
+
+  // Hitung simpanan terverifikasi & pinjaman per anggota untuk pembagian proporsional
+  const memberStats = membersList.map(m => {
+    const memberName = mapLegacyMemberName(String(m.name || m.fullName || '').trim());
+    const key = normKey(memberName);
+
+    const simpananTotal = (db.savings || [])
+      .filter(s => normKey(s.memberName) === key && kbiIsVerifiedStatus(s.status))
+      .reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
+
+    const pinjamanTotal = (db.loans || [])
+      .filter(l => normKey(l.memberName) === key && (l.status === 'Disetujui' || l.status === 'Lunas' || l.status === 'Aktif'))
+      .reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
+
+    const resolvedMemberId = (m.id && isValidUuid(m.id)) ? m.id : null;
+
+    return {
+      memberId: resolvedMemberId || '',
+      resolvedMemberId,
+      memberName,
+      simpananTotal,
+      pinjamanTotal
+    };
+  });
+
+  const sumAllSavings = memberStats.reduce((acc, x) => acc + x.simpananTotal, 0);
+  const sumAllLoans = memberStats.reduce((acc, x) => acc + x.pinjamanTotal, 0);
+  const count = memberStats.length;
+
+  if (!Array.isArray(db.shu)) db.shu = [];
+
+  const builtEntries = memberStats.map(item => {
+    // Jika ada total simpanan anggota, bagi Jasa Modal proporsional; jika 0 semua, bagi rata ke seluruh anggota
+    const jasaModal = totalJasaModal > 0
+      ? (sumAllSavings > 0
+          ? Math.round((item.simpananTotal / sumAllSavings) * totalJasaModal)
+          : Math.round(totalJasaModal / count))
+      : 0;
+
+    // Jika ada total pinjaman anggota, bagi Jasa Usaha proporsional; jika 0 semua, bagi rata ke seluruh anggota
+    const jasaUsaha = totalJasaUsaha > 0
+      ? (sumAllLoans > 0
+          ? Math.round((item.pinjamanTotal / sumAllLoans) * totalJasaUsaha)
+          : Math.round(totalJasaUsaha / count))
+      : 0;
+
+    const total = jasaModal + jasaUsaha;
+
+    const existing = db.shu.find(
+      r => normKey(r.memberName) === normKey(item.memberName) && String(r.year) === year
+    );
+
+    const record = {
+      id: existing?.id || generateUuid(),
+      memberId: item.memberId || existing?.memberId || '',
+      year,
+      memberName: item.memberName,
+      simpananTotal: item.simpananTotal,
+      pinjamanTotal: item.pinjamanTotal,
+      jasaModal,
+      jasaUsaha,
+      total,
+      status: existing?.status || 'Siap Dibagikan'
+    };
+
+    const idx = db.shu.findIndex(r => String(r.id) === String(record.id));
+    if (idx >= 0) db.shu[idx] = { ...db.shu[idx], ...record };
+    else db.shu.unshift(record);
+
+    return { record, resolvedMemberId: item.resolvedMemberId };
+  });
 
   if (sb && !usingDemo) {
-    const { error } = await sb.from('shu_distributions').upsert({
-      id: obj.id,
-      fiscal_year: obj.year,
+    const supabaseRows = builtEntries.map(({ record, resolvedMemberId }) => ({
+      id: record.id,
+      fiscal_year: record.year,
       member_id: resolvedMemberId,
-      member_name: obj.memberName,
-      total_savings: obj.simpananTotal,
-      total_loans: obj.pinjamanTotal,
-      jasa_modal: obj.jasaModal,
-      jasa_usaha: obj.jasaUsaha,
-      total_shu: obj.total,
-      status: obj.status
-    }, { onConflict: 'id' });
+      member_name: record.memberName,
+      total_savings: record.simpananTotal,
+      total_loans: record.pinjamanTotal,
+      jasa_modal: record.jasaModal,
+      jasa_usaha: record.jasaUsaha,
+      total_shu: record.total,
+      status: record.status
+    }));
+
+    const { error } = await sb
+      .from('shu_distributions')
+      .upsert(supabaseRows, { onConflict: 'id' });
+
     if (error) {
       return toast('Gagal simpan SHU ke Supabase: ' + error.message);
     }
   }
 
-  db.shu.unshift(obj);
   saveLocal();
-  pushRecordToEdgeSheets('INSERT', 'shu_distributions', obj);
-  writeAudit('Input SHU', `${memberName} (${year}) ${money(total)}`);
+  try {
+    if (typeof syncAllToGoogleSheets === 'function') {
+      syncAllToGoogleSheets();
+    } else if (typeof pushRecordToEdgeSheets === 'function') {
+      builtEntries.forEach(({ record }) => pushRecordToEdgeSheets('UPSERT', 'shu_distributions', record));
+    }
+  } catch (_) {}
+
+  try {
+    if (typeof writeAudit === 'function') {
+      writeAudit('Hitung SHU Massal', `Tahun ${year} (${count} anggota) - ${money(grandTotalPool)}`);
+    }
+  } catch (_) {}
+
   closeModal();
   render();
-  toast('Data SHU berhasil disimpan.');
+  toast(`Berhasil menghitung & menyimpan SHU untuk ${count} anggota (Tahun ${year}).`);
 }
-
 async function calculateShuForAllMembers(opts = {}) {
   const year = String(
     opts.year ||
