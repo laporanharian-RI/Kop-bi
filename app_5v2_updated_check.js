@@ -2575,14 +2575,40 @@ window._handleLoginCore = async function(e) {
       } catch (_) {}
 
       try {
-        const { data, error } = await withTimeout(sb.auth.signInWithPassword({ email: key, password: passRaw }), 6500);
-        if (!error && data && data.user) {
-          let prof = null;
-          try {
-            const pRes = await withTimeout(sb.from('profiles').select('*').eq('id', data.user.id).maybeSingle(), 3500);
-            if (!pRes.error) prof = pRes.data;
-          } catch (_) {}
+        let { data, error } = await withTimeout(sb.auth.signInWithPassword({ email: key, password: passRaw }), 6500);
+        let authenticatedUser = null;
+        let prof = null;
 
+        if (!error && data && data.user) {
+          authenticatedUser = data.user;
+        } else {
+          try {
+            const pCheck = await withTimeout(
+              sb.from('profiles').select('*').ilike('email', key).maybeSingle(),
+              3500
+            );
+            if (!pCheck.error && pCheck.data) {
+              prof = pCheck.data;
+              const storedPwd = String(pCheck.data.password || pCheck.data.temp_password || '');
+              if (storedPwd && storedPwd === passRaw) {
+                authenticatedUser = {
+                  id: pCheck.data.id,
+                  email: pCheck.data.email || key,
+                  user_metadata: { full_name: pCheck.data.full_name || '' }
+                };
+                error = null;
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (!error && authenticatedUser) {
+          if (!prof) {
+            try {
+              const pRes = await withTimeout(sb.from('profiles').select('*').eq('id', authenticatedUser.id).maybeSingle(), 3500);
+              if (!pRes.error) prof = pRes.data;
+            } catch (_) {}
+          }
           const sbEmailKey = String(data.user.email || key).trim().toLowerCase();
           const isSbDeleted = (Array.isArray(db.deletedUsers) ? db.deletedUsers : []).some(d =>
             (d.email && String(d.email).trim().toLowerCase() === sbEmailKey) ||
