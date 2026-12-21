@@ -4,7 +4,7 @@ const STATIC_CACHE = "kbi-static-" + SW_VERSION;
 const CORE_ASSETS = [
   "./",
   "./index.html",
-  "./app_5v2_updated_check_2.js"
+  "./app.js"
 ];
 
 self.addEventListener("message", (event) => {
